@@ -1,5 +1,7 @@
+mod buffer;
 use anyhow::{Context, Result, bail};
 use librqbit::ManagedTorrent;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{io::SeekFrom, path::Path, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
@@ -29,6 +31,8 @@ struct Video {
     torrent: Arc<ManagedTorrent>,
     index: usize,
     length: u64,
+    offset: u64,
+    piece_size: u64,
     mime: &'static str,
     path: String,
 }
@@ -52,34 +56,11 @@ impl Video {
             torrent,
             index,
             length: file.len,
+            offset: file.offset_in_torrent,
+            piece_size: meta.lengths.default_piece_length().into(),
             mime,
             path: format!("/{token:032x}/video"),
         })
-    }
-
-    async fn buffer(&self, progress: &watch::Sender<f32>) -> Result<()> {
-        // Keep a reader near the end for containers with a trailing index.
-        let mut tail = self.torrent.clone().stream(self.index)?;
-        tail.seek(SeekFrom::Start(self.length.saturating_sub(1024 * 1024)))
-            .await?;
-        let mut start = self.torrent.clone().stream(self.index)?;
-        let target = self.length.min(4 * 1024 * 1024);
-        let mut buf = vec![0; 64 * 1024];
-        let mut ready = 0;
-        while ready < target {
-            let n = start.read(&mut buf).await?;
-            if n == 0 {
-                bail!("Unexpected end of video");
-            }
-            ready += n as u64;
-            if progress
-                .send((ready as f32 / target as f32).min(1.0))
-                .is_err()
-            {
-                return Ok(());
-            }
-        }
-        Ok(())
     }
 
     async fn serve(self: Arc<Self>, listener: TcpListener) -> Result<()> {
@@ -142,12 +123,30 @@ impl Video {
         } else {
             (0, length - 1, "200 OK", String::new())
         };
-        let mut remaining = end - start + 1;
+        let remaining = end - start + 1;
         socket.write_all(format!("HTTP/1.1 {status}\r\n{extra}Accept-Ranges: bytes\r\nContent-Type: {}\r\nContent-Length: {remaining}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",self.mime).as_bytes()).await?;
         if request.method == Some("HEAD") {
             return Ok(());
         }
 
+        let cursor = AtomicU64::new(start);
+        // Closing this range (including a seek) also drops its read-ahead reader.
+        let send = self.send_range(socket, start, remaining, &cursor);
+        tokio::pin!(send);
+        tokio::select! {
+            result = &mut send => result,
+            // Optional read-ahead must never interrupt the primary reader.
+            _ = self.prefetch(&cursor, end) => send.await,
+        }
+    }
+
+    async fn send_range(
+        &self,
+        mut socket: TcpStream,
+        start: u64,
+        mut remaining: u64,
+        cursor: &AtomicU64,
+    ) -> Result<()> {
         let mut reader = self.torrent.clone().stream(self.index)?;
         reader.seek(SeekFrom::Start(start)).await?;
         let mut block = vec![0; 128 * 1024];
@@ -164,6 +163,7 @@ impl Video {
             }
             timeout(Duration::from_secs(120), socket.write_all(&block[..n])).await??;
             remaining -= n as u64;
+            cursor.fetch_add(n as u64, Ordering::Relaxed);
         }
         Ok(())
     }
@@ -203,9 +203,7 @@ pub(crate) async fn play(
     let player = crate::platform::video_player()?;
     tokio::select! {
         _ = progress.closed() => return Ok(()),
-        result = timeout(Duration::from_secs(180),video.buffer(&progress)) => {
-            result.context("Buffering timed out. Check peers and try Stream again.")??;
-        }
+        result = video.buffer(&progress) => result?,
     }
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     if progress.is_closed() {
@@ -238,6 +236,75 @@ mod tests {
         ] {
             assert_eq!(byte_range(invalid.as_bytes(), 10), None);
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rolling_reserve_waits_for_a_gap_beyond_the_normal_window() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mib = 1024 * 1024;
+        let length = 40 * mib;
+        let mut bytes =
+            format!("d4:infod6:lengthi{length}e4:name8:test.mp412:piece lengthi{mib}e6:pieces800:")
+                .into_bytes();
+        let piece = vec![42u8; mib];
+        bytes.extend(Sha1::digest(&piece).repeat(40));
+        bytes.extend(b"ee");
+        let mut file = std::fs::File::create(temp.path().join("test.mp4"))?;
+        for i in 0..40 {
+            if i == 35 {
+                std::io::Write::write_all(&mut file, &vec![0; mib])?;
+            } else {
+                std::io::Write::write_all(&mut file, &piece)?;
+            }
+        }
+        drop(file);
+        let session = Session::new_with_opts(
+            temp.path().into(),
+            SessionOptions {
+                disable_dht: true,
+                disable_dht_persistence: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+        let handle = session
+            .add_torrent(
+                AddTorrent::from_bytes(bytes),
+                Some(AddTorrentOptions {
+                    overwrite: true,
+                    ..Default::default()
+                }),
+            )
+            .await?
+            .into_handle()
+            .context("Expected a torrent handle")?;
+        timeout(Duration::from_secs(10), handle.wait_until_initialized()).await??;
+        let video = Video::new(handle, 0)?;
+        let (tx, rx) = watch::channel(0.0);
+        timeout(Duration::from_secs(2), video.buffer(&tx)).await??;
+        assert_eq!(*rx.borrow(), 1.0);
+        let cursor = AtomicU64::new(0);
+        let end = video.length - 1;
+        // The missing piece is outside the ordinary 32 MiB read window.
+        timeout(
+            Duration::from_secs(2),
+            video.prefetch(&cursor, 35 * mib as u64 - 1),
+        )
+        .await??;
+        assert!(
+            timeout(Duration::from_millis(200), video.prefetch(&cursor, end))
+                .await
+                .is_err()
+        );
+        // A seek past the gap must be independent of the old reserve.
+        let mut reader = video.torrent.clone().stream(0)?;
+        reader.seek(SeekFrom::Start(37 * mib as u64)).await?;
+        assert_eq!(
+            timeout(Duration::from_secs(2), reader.read_u8()).await??,
+            42
+        );
+        session.stop().await;
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread")]

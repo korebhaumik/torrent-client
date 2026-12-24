@@ -22,8 +22,15 @@ when both are present. On Windows, install VLC in its standard Program Files
 location. Keep Torrent Desktop open while watching.
 
 The player receives a temporary, file-specific localhost URL. Torrent Desktop
-buffers up to 4 MiB of verified video before launching the player. Seeking
-changes which pieces get priority. Slow or missing peers can still cause
+starts with a speed-dependent target of 4–64 MiB of contiguous verified video,
+limited to the file size. During playback it adjusts read-ahead every second,
+aiming for roughly 60–120 seconds (32–256 MiB) ahead of the player's requests.
+A speed drop increases the target quickly. Sustained recovery reduces it gradually.
+The reserve uses downloaded pieces on disk.
+
+Before playback the app estimates demand from file size assuming an hour of video.
+It then uses the player's recent read rate, which may differ from the actual
+bitrate. Seeking starts a new read window. Slow or missing peers can still cause
 stalls. The entire torrent continues downloading, including other episodes,
 even after you close the player or cancel startup. Starting another stream,
 pausing or removing the torrent, or quitting Torrent Desktop ends the stream.
