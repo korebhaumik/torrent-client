@@ -8,8 +8,7 @@ impl TorrentApp {
         let torrent = self
             .selected
             .as_ref()
-            .and_then(|hash| s.torrents.iter().find(|t| &t.hash == hash))
-            .cloned();
+            .and_then(|hash| s.torrents.iter().find(|t| &t.hash == hash));
         let result = self.result_detail.clone();
         if torrent.is_none() && result.is_none() {
             return;
@@ -76,7 +75,7 @@ impl TorrentApp {
                 ui.painter().galley(title_rect.min, title_galley, p.text);
                 title_response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, title));
                 ui.add_space(2.0);
-                if let Some(t) = &torrent {
+                if let Some(t) = torrent {
                     status_pill(ui, t.status(), status_color(t), p);
                 } else if let Some(r) = &result {
                     badge(ui, source_name(&r.source), BLUE, p);
@@ -91,7 +90,7 @@ impl TorrentApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.add_space(10.0);
-                        if let Some(t) = &torrent {
+                        if let Some(t) = torrent {
                             inset(p).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
@@ -146,7 +145,7 @@ impl TorrentApp {
                                     p,
                                 );
                             }
-                            for file in &t.files {
+                            for (index, file) in t.files.iter().enumerate() {
                                 inset(p).inner_margin(12).show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     clipped_text(ui, &file.name, 12.5, p.text, 2, 32.0);
@@ -162,7 +161,20 @@ impl TorrentApp {
                                         file.completed as f32 / file.size as f32
                                     };
                                     progress(ui, fraction, BLUE, 4.0, p);
-                                    ui.horizontal(|ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        if file.is_video()
+                                            && ui
+                                                .add_enabled_ui(
+                                                    !t.paused && !t.checking && t.error.is_none(),
+                                                    |ui| {
+                                                        ghost(ui, "Stream", Some(Glyph::Play), p)
+                                                            .clicked()
+                                                    },
+                                                )
+                                                .inner
+                                        {
+                                            self.play_file(&t.hash, index);
+                                        }
                                         ui.add_enabled_ui(file.path.exists(), |ui| {
                                             if ghost(ui, "Open file", Some(Glyph::External), p)
                                                 .clicked()
@@ -223,7 +235,7 @@ impl TorrentApp {
                 divider(ui, p);
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if let Some(t) = &torrent {
+                    if let Some(t) = torrent {
                         if action(
                             ui,
                             if t.error.is_some() {
@@ -255,10 +267,12 @@ impl TorrentApp {
                             }
                         });
                     } else if let Some(r) = &result {
-                        let existing = s
+                        let torrent = s
                             .torrents
                             .iter()
-                            .any(|t| t.hash.eq_ignore_ascii_case(&r.hash));
+                            .find(|t| t.hash.eq_ignore_ascii_case(&r.hash));
+                        self.stream_result(ui, r, torrent, p);
+                        let existing = torrent.is_some();
                         if action_sized(
                             ui,
                             if existing {

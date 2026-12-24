@@ -4522,6 +4522,7 @@ dependencies = [
  "futures",
  "hex",
  "html-escape",
+ "httparse",
  "librqbit",
  "open",
  "rand 0.9.5",

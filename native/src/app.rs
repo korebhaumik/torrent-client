@@ -1,5 +1,6 @@
 mod details;
 mod dialogs;
+mod playback;
 
 use crate::{
     config::{Paths, Settings},
@@ -44,6 +45,7 @@ pub struct TorrentApp {
     adding: bool,
     add_error: Option<String>,
     add_focus: bool,
+    playback: Option<playback::Playback>,
     selected: Option<String>,
     result_detail: Option<SearchResult>,
     deleting: Option<Torrent>,
@@ -90,6 +92,7 @@ impl TorrentApp {
             adding: false,
             add_error: None,
             add_focus: false,
+            playback: None,
             selected: None,
             result_detail: None,
             deleting: None,
@@ -1205,12 +1208,14 @@ impl TorrentApp {
                         divider(ui, p);
                         ui.add_space(2.0);
                         ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
                             if ghost(ui, "Details", None, p).clicked() {
                                 self.result_detail = Some(result.clone());
                             }
+                            self.stream_result(ui, result, existing, p);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if let Some(t) = existing {
-                                    if ghost(ui, "In library", Some(Glyph::Check), p).clicked() {
+                                    if ghost(ui, "In library", None, p).clicked() {
                                         self.view = "library".into();
                                         self.filter = "all".into();
                                         self.selected = Some(t.hash.clone());
@@ -1385,7 +1390,9 @@ impl eframe::App for TorrentApp {
                         });
                 });
         }
-        if self.deleting.is_some() {
+        if self.playback.is_some() {
+            self.playback_modal(ctx, &snapshot, p);
+        } else if self.deleting.is_some() {
             self.delete_modal(ctx, p);
         } else if self.add_open {
             self.add_modal(ctx, p);

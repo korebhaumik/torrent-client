@@ -9,6 +9,26 @@ A standalone macOS and Windows torrent client built with Rust, egui, and librqbi
 - Search Pirate Bay, YTS, TV shows, and FitGirl.
 - View transfer statistics, filter your library, and switch between dark and light themes.
 
+## Watch while downloading
+
+Choose **Stream** on a video search result or in its details. This adds the
+torrent to your library or reuses an existing download. A single video starts
+automatically. For a season or a pack, choose **Play** beside the episode you
+want. You can also open torrent details and choose **Stream** beside a video
+under Files. Resume paused downloads first.
+
+On macOS, install IINA or VLC in Applications. Torrent Desktop prefers IINA
+when both are present. On Windows, install VLC in its standard Program Files
+location. Keep Torrent Desktop open while watching.
+
+The player receives a temporary, file-specific localhost URL. Torrent Desktop
+buffers up to 4 MiB of verified video before launching the player. Seeking
+changes which pieces get priority. Slow or missing peers can still cause
+stalls. The entire torrent continues downloading, including other episodes,
+even after you close the player or cancel startup. Starting another stream,
+pausing or removing the torrent, or quitting Torrent Desktop ends the stream.
+An unused URL expires after 15 minutes without connections.
+
 ## Build and run
 
 ### macOS (Apple Silicon)

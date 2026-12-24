@@ -6,3 +6,4 @@ pub mod search;
 
 mod design;
 mod platform;
+mod streaming;

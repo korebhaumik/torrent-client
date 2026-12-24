@@ -1,0 +1,323 @@
+use anyhow::{Context, Result, bail};
+use librqbit::ManagedTorrent;
+use std::{io::SeekFrom, path::Path, sync::Arc, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::watch,
+    task::JoinSet,
+    time::timeout,
+};
+
+pub(crate) fn video_type(path: &Path) -> Option<&'static str> {
+    Some(
+        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "mp4" | "m4v" => "video/mp4",
+            "mkv" => "video/x-matroska",
+            "webm" => "video/webm",
+            "avi" => "video/x-msvideo",
+            "mov" => "video/quicktime",
+            "ts" | "m2ts" => "video/mp2t",
+            "mpeg" | "mpg" => "video/mpeg",
+            "wmv" => "video/x-ms-wmv",
+            _ => return None,
+        },
+    )
+}
+
+struct Video {
+    torrent: Arc<ManagedTorrent>,
+    index: usize,
+    length: u64,
+    mime: &'static str,
+    path: String,
+}
+
+impl Video {
+    fn new(torrent: Arc<ManagedTorrent>, index: usize) -> Result<Self> {
+        let meta = torrent
+            .metadata
+            .load_full()
+            .context("Waiting for metadata")?;
+        let file = meta
+            .file_infos
+            .get(index)
+            .context("Video no longer available")?;
+        let mime = video_type(&file.relative_filename).context("Unsupported video type")?;
+        if file.len == 0 {
+            bail!("Empty video file");
+        }
+        let token = rand::random::<u128>();
+        Ok(Self {
+            torrent,
+            index,
+            length: file.len,
+            mime,
+            path: format!("/{token:032x}/video"),
+        })
+    }
+
+    async fn buffer(&self, progress: &watch::Sender<f32>) -> Result<()> {
+        // Keep a reader near the end for containers with a trailing index.
+        let mut tail = self.torrent.clone().stream(self.index)?;
+        tail.seek(SeekFrom::Start(self.length.saturating_sub(1024 * 1024)))
+            .await?;
+        let mut start = self.torrent.clone().stream(self.index)?;
+        let target = self.length.min(4 * 1024 * 1024);
+        let mut buf = vec![0; 64 * 1024];
+        let mut ready = 0;
+        while ready < target {
+            let n = start.read(&mut buf).await?;
+            if n == 0 {
+                bail!("Unexpected end of video");
+            }
+            ready += n as u64;
+            if progress
+                .send((ready as f32 / target as f32).min(1.0))
+                .is_err()
+            {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    async fn serve(self: Arc<Self>, listener: TcpListener) -> Result<()> {
+        let mut clients = JoinSet::new();
+        loop {
+            tokio::select! {
+                accepted = listener.accept(), if clients.len() < 8 => {
+                    let (socket, _) = accepted?;
+                    clients.spawn(self.clone().respond(socket));
+                }
+                Some(_) = clients.join_next(), if !clients.is_empty() => {}
+                _ = tokio::time::sleep(Duration::from_secs(900)), if clients.is_empty() => return Ok(()),
+            }
+        }
+    }
+
+    async fn respond(self: Arc<Self>, mut socket: TcpStream) -> Result<()> {
+        let mut buf = vec![0; 16384];
+        let size = timeout(Duration::from_secs(5), async {
+            let mut size = 0;
+            while !buf[..size].windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut buf[size..]).await?;
+                if n == 0 {
+                    bail!("Incomplete or oversized request");
+                }
+                size += n;
+            }
+            Ok::<_, anyhow::Error>(size)
+        })
+        .await??;
+        let mut headers = [httparse::EMPTY_HEADER; 64];
+        let mut request = httparse::Request::new(&mut headers);
+        if request.parse(&buf[..size])?.is_partial() {
+            bail!("Incomplete player request");
+        }
+        if request.path != Some(&self.path) || !matches!(request.method, Some("HEAD" | "GET")) {
+            socket
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                )
+                .await?;
+            return Ok(());
+        }
+        let length = self.length;
+        let range = request
+            .headers
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case("range"));
+        let (start, end, status, extra) = if let Some(header) = range {
+            let Some((first, last)) = byte_range(header.value, length) else {
+                socket.write_all(format!("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{length}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await?;
+                return Ok(());
+            };
+            (
+                first,
+                last,
+                "206 Partial Content",
+                format!("Content-Range: bytes {first}-{last}/{length}\r\n"),
+            )
+        } else {
+            (0, length - 1, "200 OK", String::new())
+        };
+        let mut remaining = end - start + 1;
+        socket.write_all(format!("HTTP/1.1 {status}\r\n{extra}Accept-Ranges: bytes\r\nContent-Type: {}\r\nContent-Length: {remaining}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",self.mime).as_bytes()).await?;
+        if request.method == Some("HEAD") {
+            return Ok(());
+        }
+
+        let mut reader = self.torrent.clone().stream(self.index)?;
+        reader.seek(SeekFrom::Start(start)).await?;
+        let mut block = vec![0; 128 * 1024];
+        let mut probe = [0];
+        while remaining > 0 {
+            let limit = remaining.min(block.len() as u64) as usize;
+            let n = tokio::select! {
+                // Drop obsolete piece priorities immediately when the player seeks.
+                _ = socket.read(&mut probe) => return Ok(()),
+                n = timeout(Duration::from_secs(120),reader.read(&mut block[..limit])) => n??,
+            };
+            if n == 0 {
+                bail!("Unexpected end of stream");
+            }
+            timeout(Duration::from_secs(120), socket.write_all(&block[..n])).await??;
+            remaining -= n as u64;
+        }
+        Ok(())
+    }
+}
+
+fn byte_range(value: &[u8], length: u64) -> Option<(u64, u64)> {
+    let last = length.checked_sub(1)?;
+    let (left, right) = std::str::from_utf8(value)
+        .ok()?
+        .strip_prefix("bytes=")?
+        .split_once('-')?;
+    let number = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| s.parse::<u64>().ok())
+            .flatten()
+    };
+    if left.is_empty() {
+        let suffix = number(right)?;
+        return (suffix > 0).then_some((length.saturating_sub(suffix), last));
+    }
+    let start = number(left)?;
+    let end = if right.is_empty() {
+        last
+    } else {
+        number(right)?.min(last)
+    };
+    (start <= end).then_some((start, end))
+}
+
+pub(crate) async fn play(
+    torrent: Arc<ManagedTorrent>,
+    index: usize,
+    progress: watch::Sender<f32>,
+) -> Result<()> {
+    let video = Arc::new(Video::new(torrent, index)?);
+    let player = crate::platform::video_player()?;
+    tokio::select! {
+        _ = progress.closed() => return Ok(()),
+        result = timeout(Duration::from_secs(180),video.buffer(&progress)) => {
+            result.context("Buffering timed out. Check peers and try Stream again.")??;
+        }
+    }
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    if progress.is_closed() {
+        return Ok(());
+    }
+    let url = format!("http://{}{}", listener.local_addr()?, video.path);
+    tokio::task::spawn_blocking(move || crate::platform::launch_video(player, &url)).await??;
+    drop(progress);
+    video.serve(listener).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use librqbit::{AddTorrent, AddTorrentOptions, Session, SessionOptions};
+    use sha1::{Digest, Sha1};
+
+    #[test]
+    fn ranges_follow_player_seek_requests() {
+        assert_eq!(byte_range(b"bytes=4-", 10), Some((4, 9)));
+        assert_eq!(byte_range(b"bytes=-2", 10), Some((8, 9)));
+        assert_eq!(byte_range(b"bytes=0-99", 10), Some((0, 9)));
+        for invalid in [
+            "bytes=-0",
+            "bytes=10-",
+            "bytes=4-2",
+            "bytes=1-2,4-5",
+            "bytes=+1-",
+            "other=1-",
+        ] {
+            assert_eq!(byte_range(invalid.as_bytes(), 10), None);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn selected_episode_serves_verified_ranges_while_incomplete() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("Series");
+        std::fs::create_dir_all(&root)?;
+        let data: Vec<u8> = (0..49152).map(|i| (i % 251) as u8).collect();
+        let mut torrent = b"d4:infod5:filesld6:lengthi123e4:pathl5:a.txteed6:lengthi49029e4:pathl5:b.MKVeee4:name6:Series12:piece lengthi16384e6:pieces60:".to_vec();
+        for piece in data.chunks(16384) {
+            torrent.extend(Sha1::digest(piece));
+        }
+        torrent.extend(b"ee");
+        std::fs::write(root.join("a.txt"), &data[..123])?;
+        let mut partial = data[123..].to_vec();
+        partial[16384 - 123..32768 - 123].fill(0);
+        std::fs::write(root.join("b.MKV"), partial)?;
+        let session = Session::new_with_opts(
+            temp.path().into(),
+            SessionOptions {
+                disable_dht: true,
+                disable_dht_persistence: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+        let torrent = session
+            .add_torrent(
+                AddTorrent::from_bytes(torrent),
+                Some(AddTorrentOptions {
+                    overwrite: true,
+                    output_folder: Some(root.to_string_lossy().into_owned()),
+                    ..Default::default()
+                }),
+            )
+            .await?
+            .into_handle()
+            .unwrap();
+        timeout(Duration::from_secs(10), torrent.wait_until_initialized()).await??;
+        assert!(!torrent.stats().finished);
+        assert!(Video::new(torrent.clone(), 0).is_err());
+        let video = Arc::new(Video::new(torrent, 1)?);
+        let (tx, rx) = watch::channel(0.0);
+        assert!(
+            timeout(Duration::from_millis(150), video.buffer(&tx))
+                .await
+                .is_err()
+        );
+        // Only the verified prefix counts, even though the last piece is available.
+        assert_eq!(*rx.borrow(), (16384 - 123) as f32 / 49029.0);
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let url = format!("{base}{}", video.path);
+        let task = tokio::spawn(video.serve(listener));
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()?;
+        assert_eq!(client.get(&base).send().await?.status(), 404);
+        let head = client.head(&url).send().await?;
+        assert_eq!(head.headers()["content-length"], "49029");
+        assert_eq!(head.headers()["content-type"], "video/x-matroska");
+        let range = |value| client.get(&url).header("Range", value).send();
+        assert_eq!(range("bytes=49029-").await?.status(), 416);
+        let first = range("bytes=0-200").await?;
+        assert_eq!(first.status(), 206);
+        assert_eq!(first.headers()["content-range"], "bytes 0-200/49029");
+        assert_eq!(first.bytes().await?.as_ref(), &data[123..324]);
+        let hole = range("bytes=16384-16400").await?;
+        assert!(
+            timeout(Duration::from_millis(150), hole.bytes())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            range("bytes=-100").await?.bytes().await?.as_ref(),
+            &data[49052..]
+        );
+        task.abort();
+        session.stop().await;
+        Ok(())
+    }
+}

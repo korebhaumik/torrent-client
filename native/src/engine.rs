@@ -19,6 +19,7 @@ use tokio::sync::mpsc as channel;
 
 pub enum Command {
     AddMagnet(String),
+    Stream(String, usize, tokio::sync::watch::Sender<f32>),
     AddFile(PathBuf),
     Pause(String),
     Resume(String),
@@ -206,6 +207,8 @@ async fn run(
         tasks,
         errors,
         completed_tx,
+        playback: None,
+        notices: notices.clone(),
     };
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     loop {
@@ -224,6 +227,9 @@ async fn run(
             }
         }
     }
+    if let Some((_, task)) = worker.playback {
+        task.abort();
+    }
     for (_, task) in worker.tasks {
         task.abort();
     }
@@ -234,6 +240,8 @@ async fn run(
 
 /// Mutable session state belongs exclusively to the engine thread.
 struct Worker {
+    playback: Option<(String, tokio::task::JoinHandle<()>)>,
+    notices: mpsc::Sender<Result<String, String>>,
     paths: Paths,
     settings: Settings,
     session: Arc<Session>,
@@ -253,9 +261,43 @@ impl Worker {
             tasks,
             errors,
             completed_tx,
+            notices,
+            playback,
         } = self;
+        if let Command::Pause(hash) | Command::Remove(hash, _) = &command
+            && playback.as_ref().is_some_and(|(active, _)| active == hash)
+            && let Some((_, task)) = playback.take()
+        {
+            task.abort();
+            let _ = task.await;
+        }
         let requested_pause = matches!(command, Command::Pause(_));
         match command {
+            Command::Stream(hash, index, progress) => {
+                let handle = session
+                    .with_torrents(|it| {
+                        it.filter(|(_, h)| h.info_hash().as_string() == hash)
+                            .map(|(_, h)| h.clone())
+                            .next()
+                    })
+                    .context("Torrent is unavailable")?;
+                if !records.iter().any(|r| r.hash == hash && !r.paused) {
+                    bail!("Resume this torrent before streaming");
+                }
+                if let Some((_, task)) = playback.take() {
+                    task.abort();
+                }
+                let tx = notices.clone();
+                *playback = Some((
+                    hash,
+                    tokio::spawn(async move {
+                        if let Err(e) = crate::streaming::play(handle, index, progress).await {
+                            let _ = tx.send(Err(format!("Cannot stream video. {e:#}")));
+                        }
+                    }),
+                ));
+                Ok("Preparing video".into())
+            }
             Command::AddMagnet(uri) => {
                 let (hash, name, magnet) = parse_magnet(&uri)?;
                 if records.iter().any(|r| r.hash == hash) {
