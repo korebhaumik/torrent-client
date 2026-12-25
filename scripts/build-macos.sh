@@ -1,15 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ -x .tools/cargo/bin/cargo ]]; then
-  export CARGO_HOME="$PWD/.tools/cargo"
-  export RUSTUP_HOME="$PWD/.tools/rustup"
-  export PATH="$CARGO_HOME/bin:$PATH"
-fi
 profile="${1:-release}"
 case "$profile" in
-  debug) cargo build --locked ;;
-  release) cargo build --release --locked ;;
+  debug) ./scripts/cargo.sh build --locked ;;
+  release) ./scripts/cargo.sh build --release --locked ;;
   *) printf 'Usage: %s [debug|release]\n' "$0" >&2; exit 2 ;;
 esac
 bundle="$PWD/dist/Torrent.app"
@@ -40,6 +35,9 @@ if [[ ! -f native/assets/Torrent.icns || scripts/make-icon.swift -nt native/asse
 fi
 cp native/assets/Torrent.icns "$bundle/Contents/Resources/TorrentMagnet.icns"
 rm -f "$bundle/Contents/Resources/Torrent.icns"
+# The LGPL and BSD licenses require these notices with every copy of the app.
+mkdir -p "$bundle/Contents/Resources/Licenses"
+cp .tools/ffmpeg/licenses/*.txt "$bundle/Contents/Resources/Licenses/"
 codesign --force --deep --sign - "$bundle"
 codesign --verify --deep --strict "$bundle"
 printf 'Built: %s\n' "$bundle"

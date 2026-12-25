@@ -71,6 +71,15 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy
           rustup default stable
+      - name: Cache the bundled FFmpeg
+        uses: actions/cache@v5
+        with:
+          path: .tools/ffmpeg
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - name: Build FFmpeg if it is not cached
+        run: |
+          command -v ninja || brew install ninja
+          ./scripts/build-ffmpeg.sh
       - name: Check formatting
         run: ./scripts/cargo.sh fmt --all -- --check
       - name: Clippy

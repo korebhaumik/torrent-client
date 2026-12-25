@@ -17,6 +17,11 @@ editing. Use a feature branch; do not commit or push directly to `main`.
   handles or hold engine locks while rendering.
 - `native/src/search.rs`: HTTP orchestration, mirrors, timeouts, and provider errors.
   `search/parsing.rs` handles pure normalization; `search/cache.rs` bounds cache memory.
+- `native/src/player.rs`: the built-in video player used by `app/cinema.rs`.
+  On macOS `player/media.rs` owns all FFmpeg pointers, `player/playback.rs` the
+  reader and decoder threads, clock, and buffering, and `player/audio.rs` the sound
+  device. `scripts/build-ffmpeg.sh` builds FFmpeg. Keep it LGPL-only and limited to
+  the loopback HTTP protocol. Windows uses Media Foundation in `player/win.rs`.
 - `native/src/model.rs`: shared data and pure presentation calculations.
   `native/src/config.rs`: paths, settings, exclusive session lock, atomic persistence.
 - `native/tests/`: integration tests using temporary data and local peers.

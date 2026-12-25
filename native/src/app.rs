@@ -1,5 +1,8 @@
+mod cinema;
 mod details;
 mod dialogs;
+mod monitor;
+mod playback;
 
 use crate::{
     config::{Paths, Settings},
@@ -44,6 +47,8 @@ pub struct TorrentApp {
     adding: bool,
     add_error: Option<String>,
     add_focus: bool,
+    playback: Option<(String, Instant)>,
+    monitor: Option<monitor::Monitor>,
     selected: Option<String>,
     result_detail: Option<SearchResult>,
     deleting: Option<Torrent>,
@@ -90,6 +95,8 @@ impl TorrentApp {
             adding: false,
             add_error: None,
             add_focus: false,
+            playback: None,
+            monitor: None,
             selected: None,
             result_detail: None,
             deleting: None,
@@ -1205,12 +1212,14 @@ impl TorrentApp {
                         divider(ui, p);
                         ui.add_space(2.0);
                         ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
                             if ghost(ui, "Details", None, p).clicked() {
                                 self.result_detail = Some(result.clone());
                             }
+                            self.stream_result(ui, result, existing, p);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if let Some(t) = existing {
-                                    if ghost(ui, "In library", Some(Glyph::Check), p).clicked() {
+                                    if ghost(ui, "In library", None, p).clicked() {
                                         self.view = "library".into();
                                         self.filter = "all".into();
                                         self.selected = Some(t.hash.clone());
@@ -1275,6 +1284,10 @@ impl eframe::App for TorrentApp {
         }
         self.search_if_due(ctx);
         let snapshot = self.engine.snapshot();
+        if self.player_screen(ctx, _frame, &snapshot, p) {
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) && !self.adding {
             if self.add_open {
                 self.add_open = false;
@@ -1321,6 +1334,7 @@ impl eframe::App for TorrentApp {
         self.record_history(&snapshot);
         self.sidebar(ctx, &snapshot, p);
         self.header(ctx, &snapshot, p);
+        self.stream_monitor(ctx, &snapshot, p);
         CentralPanel::default()
             .frame(Frame::new().fill(p.bg).inner_margin(Margin {
                 left: 32,
@@ -1345,7 +1359,17 @@ impl eframe::App for TorrentApp {
             && started.elapsed() < Duration::from_secs(if error { 14 } else { 4 })
         {
             Area::new(Id::new("notice"))
-                .anchor(Align2::CENTER_BOTTOM, vec2(116.0, -24.0))
+                .anchor(
+                    Align2::CENTER_BOTTOM,
+                    vec2(
+                        116.0,
+                        if self.monitor.is_some() {
+                            -150.0
+                        } else {
+                            -24.0
+                        },
+                    ),
+                )
                 .order(Order::Tooltip)
                 .show(ctx, |ui| {
                     card(p)
@@ -1385,7 +1409,9 @@ impl eframe::App for TorrentApp {
                         });
                 });
         }
-        if self.deleting.is_some() {
+        if self.playback.is_some() {
+            self.playback_modal(ctx, &snapshot, p);
+        } else if self.deleting.is_some() {
             self.delete_modal(ctx, p);
         } else if self.add_open {
             self.add_modal(ctx, p);
@@ -1408,6 +1434,7 @@ impl eframe::App for TorrentApp {
         if let Some(task) = self.search_task.take() {
             task.abort();
         }
+        self.monitor = None;
         self.engine.shutdown();
     }
 }

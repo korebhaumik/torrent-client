@@ -33,3 +33,68 @@ pub(crate) fn reveal_file(path: &Path) -> anyhow::Result<()> {
 
     Ok(())
 }
+
+pub(crate) fn video_player() -> anyhow::Result<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut roots = vec![std::path::PathBuf::from("/Applications")];
+        if let Some(dirs) = directories::UserDirs::new() {
+            roots.push(dirs.home_dir().join("Applications"));
+        }
+        for app in ["IINA.app", "VLC.app"] {
+            for root in &roots {
+                let path = root.join(app);
+                if path.is_dir() {
+                    return Ok(path);
+                }
+            }
+        }
+        anyhow::bail!("Install IINA or VLC in Applications to stream video")
+    }
+    #[cfg(windows)]
+    {
+        for root in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+        {
+            let path = Path::new(&root).join("VideoLAN/VLC/vlc.exe");
+            if path.is_file() {
+                return Ok(path);
+            }
+        }
+        anyhow::bail!("Install VLC in Program Files to stream video")
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    Ok("vlc".into())
+}
+
+pub(crate) fn launch_video(player: std::path::PathBuf, url: &str) -> anyhow::Result<()> {
+    use anyhow::Context;
+    #[cfg(target_os = "macos")]
+    {
+        // open exits after Launch Services accepts the URL, independently of playback.
+        let status = std::process::Command::new("/usr/bin/open")
+            .arg("-a")
+            .arg(&player)
+            .arg(url)
+            .status()
+            .context("Cannot start video player")?;
+        if !status.success() {
+            anyhow::bail!(
+                "Cannot open {}. Check the player installation.",
+                player.display()
+            );
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut child = std::process::Command::new(player)
+            .arg(url)
+            .spawn()
+            .context("Cannot start video player")?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+    Ok(())
+}
