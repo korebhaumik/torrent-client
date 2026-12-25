@@ -216,42 +216,64 @@ pub(crate) fn icon(p: &Painter, r: Rect, g: Glyph, color: Color32) {
 /// Draws a filled glyph from a mask made for the exact pixel size. egui's own
 /// fills only cover convex shapes, so crescents and cut-outs need a mask.
 fn silhouette(p: &Painter, r: Rect, g: Glyph, color: Color32) {
+    raster(p, r, ("glyph-mask", g as u8), color, |at| {
+        if covers(g, at) {
+            Color32::WHITE
+        } else {
+            Color32::TRANSPARENT
+        }
+    });
+}
+
+/// Paints square artwork from `sample`, which gives the colour at a point on a
+/// unit square with y pointing down. Each size is rasterized once and kept.
+pub(super) fn raster(
+    p: &Painter,
+    r: Rect,
+    name: impl std::hash::Hash,
+    tint: Color32,
+    sample: impl Fn(Vec2) -> Color32,
+) {
     let ctx = p.ctx();
     let scale = ctx.pixels_per_point();
     let side = (r.width() * scale).round().clamp(1.0, 256.0);
-    let id = Id::new(("glyph-mask", g as u8, side as u32));
-    let mask = ctx
+    let id = Id::new((name, side as u32));
+    let texture = ctx
         .data(|d| d.get_temp::<TextureHandle>(id))
         .unwrap_or_else(|| {
-            let mask = ctx.load_texture("glyph-mask", mask(g, side as usize), Default::default());
-            ctx.data_mut(|d| d.insert_temp(id, mask.clone()));
-            mask
+            let image = rasterize(side as usize, sample);
+            let texture = ctx.load_texture("artwork", image, Default::default());
+            ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
+            texture
         });
     // Whole pixels keep straight edges crisp.
     let min = ((r.center().to_vec2() * scale - Vec2::splat(side / 2.0)).round() / scale).to_pos2();
     p.image(
-        mask.id(),
+        texture.id(),
         Rect::from_min_size(min, Vec2::splat(side / scale)),
         Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-        color,
+        tint,
     );
 }
 
-/// Coverage of each pixel, from an 8 by 8 grid of samples.
-fn mask(g: Glyph, side: usize) -> ColorImage {
+/// Averages an 8 by 8 grid of samples in each pixel.
+fn rasterize(side: usize, sample: impl Fn(Vec2) -> Color32) -> ColorImage {
     const GRID: usize = 8;
     let step = 1.0 / (side * GRID) as f32;
     let pixels = (0..side * side)
         .map(|i| {
             let (left, top) = (i % side * GRID, i / side * GRID);
-            let hits = (0..GRID * GRID)
-                .filter(|s| {
-                    let x = (left + s % GRID) as f32 + 0.5;
-                    let y = (top + s / GRID) as f32 + 0.5;
-                    covers(g, vec2(x, y) * step)
-                })
-                .count();
-            Color32::from_white_alpha((hits * 255 / (GRID * GRID)) as u8)
+            let mut sum = [0_usize; 4];
+            for s in 0..GRID * GRID {
+                let x = (left + s % GRID) as f32 + 0.5;
+                let y = (top + s / GRID) as f32 + 0.5;
+                let color = sample(vec2(x, y) * step).to_array();
+                for (total, channel) in sum.iter_mut().zip(color) {
+                    *total += usize::from(channel);
+                }
+            }
+            let [r, g, b, a] = sum.map(|total| (total / (GRID * GRID)) as u8);
+            Color32::from_rgba_premultiplied(r, g, b, a)
         })
         .collect();
     ColorImage::new([side, side], pixels)
