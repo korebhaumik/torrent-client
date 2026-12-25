@@ -1,22 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <!-- Pirate Signal's sticker tile: acid, with a magenta wedge. -->
+  <!-- The pirate magnet: a horseshoe facing down is a skull, its poles the teeth. -->
   <defs>
-    <clipPath id="tile"><rect x="64" y="64" width="896" height="896" rx="200" /></clipPath>
+    <clipPath id="skull"><path d="M 80 338 V 236 A 176 176 0 0 1 432 236 V 338 Z" /></clipPath>
   </defs>
-  <g clip-path="url(#tile)">
-    <rect x="64" y="64" width="896" height="896" fill="#C6FF00" />
-    <path d="M 960 64 V 960 H 476 Z" fill="#FF2EA6" />
-  </g>
-  <!-- The magnet from magnet.svg, centered on the tile at 1.28x. -->
-  <g transform="translate(512 512) scale(1.28) translate(-317 -353)">
-    <g transform="translate(252 425) rotate(35)" fill="#050505">
-      <path d="M -170 -95 V 0 A 170 170 0 0 0 170 0 V -95 H 86 V 0 A 86 86 0 0 1 -86 0 V -95 Z" />
-      <rect x="-170" y="-161" width="84" height="52" />
-      <rect x="86" y="-161" width="84" height="52" />
-    </g>
-    <g stroke="#050505" stroke-width="17" stroke-linecap="round" fill="none">
-      <path d="M 247 121 L 250 152 M 300 142 L 286 166 M 333 181 L 307 194" />
-      <path d="M 461 278 L 464 309 M 514 299 L 500 323 M 547 338 L 521 351" />
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="#C6FF00" />
+  <g transform="translate(64 81.5) scale(1.75)">
+    <path d="M 80 338 V 236 A 176 176 0 0 1 432 236 V 338 H 292 V 306 A 36 36 0 0 0 220 306 V 338 Z" fill="#050505" />
+    <circle cx="170" cy="232" r="48" fill="#C6FF00" />
+    <g fill="#FF2EA6">
+      <g clip-path="url(#skull)">
+        <path d="M 80 139.45 L 300 177.95 V 204.95 L 80 166.45 Z" />
+        <path d="M 268 176 H 412 V 226 A 72 66 0 0 1 268 226 Z" />
+      </g>
+      <rect x="80" y="360" width="140" height="72" />
+      <rect x="292" y="360" width="140" height="72" />
     </g>
   </g>
 </svg>

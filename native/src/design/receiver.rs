@@ -507,80 +507,52 @@ pub(crate) fn logo(painter: &Painter, min: Pos2, height: f32) -> f32 {
 
 /// The square sticker on its own, for narrow headers.
 pub(crate) fn sticker_tile(painter: &Painter, r: Rect) {
-    let k = r.width() / 512.0;
-    let at = |x: f32, y: f32| r.min + vec2(x, y) * k;
-    let spin = turn(at(256.0, 256.0), -5.0);
-    let slab = |min: f32, max: f32, color: Color32| {
-        painter.add(Shape::convex_polygon(
-            [(min, min), (max, min), (max, max), (min, max)]
-                .map(|(x, y)| spin(at(x, y)))
-                .to_vec(),
-            color,
-            Stroke::NONE,
-        ));
-    };
-    slab(67.0, 487.0, PAPER);
-    slab(24.0, 462.0, INK);
-    slab(33.0, 453.0, PAPER);
-    emblem(painter, |x, y| spin(at(x, y)), k);
+    let straighten = turn(pos2(256.0, 256.0), 5.0);
+    icons::raster(painter, r, "sticker-tile", Color32::WHITE, |at| {
+        let at = straighten((at * 512.0).to_pos2());
+        let slab = |min: f32, max: f32| (min..max).contains(&at.x) && (min..max).contains(&at.y);
+        if slab(51.0, 435.0) {
+            // The artwork spans 60 to 432, so it moves down 10 to sit centered.
+            emblem(((at - pos2(51.0, 51.0)) * 512.0 / 384.0 - vec2(0.0, 10.0)).to_pos2())
+        } else if slab(33.0, 453.0) {
+            PAPER
+        } else if slab(24.0, 462.0) {
+            INK
+        } else if slab(67.0, 487.0) {
+            PAPER
+        } else {
+            Color32::TRANSPARENT
+        }
+    });
 }
 
-/// The acid tile, magenta wedge, and ink magnet, on the logo's 512 unit canvas.
-/// `assets/brand.svg` and `scripts/make-icon.swift` draw the same artwork.
-fn emblem(painter: &Painter, place: impl Fn(f32, f32) -> Pos2, k: f32) {
-    let fill = |points: &[(f32, f32)], color: Color32| {
-        painter.add(Shape::convex_polygon(
-            points.iter().map(|&(x, y)| place(x, y)).collect(),
-            color,
-            Stroke::NONE,
-        ));
+/// The pirate magnet: a horseshoe facing down is a skull, its poles the teeth.
+/// Coordinates are 512 units square; `assets/brand.svg` and
+/// `scripts/make-icon.swift` draw the same artwork.
+fn emblem(at: Pos2) -> Color32 {
+    let side = (at.x - 256.0).abs();
+    let slot = side < 36.0 && (at.y > 306.0 || at.distance(pos2(256.0, 306.0)) < 36.0);
+    if (360.0..432.0).contains(&at.y) && (36.0..176.0).contains(&side) {
+        return MAGENTA;
+    }
+    let dome = if at.y < 236.0 {
+        at.distance(pos2(256.0, 236.0)) < 176.0
+    } else {
+        side < 176.0 && at.y < 338.0
     };
-    fill(
-        &[(51.0, 51.0), (435.0, 51.0), (435.0, 435.0), (51.0, 435.0)],
-        ACID,
-    );
-    fill(&[(435.0, 51.0), (435.0, 435.0), (227.6, 435.0)], MAGENTA);
-    // magnet.svg coordinates, centered on the tile.
-    const SCALE: f32 = 0.58;
-    let trace = |x: f32, y: f32| place(243.0 + SCALE * (x - 317.0), 243.0 + SCALE * (y - 353.0));
-    // The magnet's own frame: opening upward around (0, 0), tilted 35°.
-    let (sin, cos) = 35.0_f32.to_radians().sin_cos();
-    let magnet = |x: f32, y: f32| trace(252.0 + x * cos - y * sin, 425.0 + x * sin + y * cos);
-    let units = k * SCALE;
-    // Body: the U's centerline (radius 128) stroked 84 wide with flat ends.
-    let mut body = vec![magnet(-128.0, -95.0)];
-    for step in 0..=32 {
-        let angle = std::f32::consts::PI * (1.0 - step as f32 / 32.0);
-        body.push(magnet(128.0 * angle.cos(), 128.0 * angle.sin()));
+    if !dome || slot {
+        return ACID;
     }
-    body.push(magnet(128.0, -95.0));
-    painter.add(Shape::line(body, Stroke::new(84.0 * units, INK)));
-    // Pole tips.
-    for x in [-170.0, 86.0] {
-        painter.add(Shape::convex_polygon(
-            vec![
-                magnet(x, -161.0),
-                magnet(x + 84.0, -161.0),
-                magnet(x + 84.0, -112.0),
-                magnet(x, -112.0),
-            ],
-            INK,
-            Stroke::NONE,
-        ));
-    }
-    // Attraction sparks.
-    for (a, b) in [
-        ((247.0, 121.0), (250.0, 152.0)),
-        ((300.0, 142.0), (286.0, 166.0)),
-        ((333.0, 181.0), (307.0, 194.0)),
-        ((461.0, 278.0), (464.0, 309.0)),
-        ((514.0, 299.0), (500.0, 323.0)),
-        ((547.0, 338.0), (521.0, 351.0)),
-    ] {
-        painter.line_segment(
-            [trace(a.0, a.1), trace(b.0, b.1)],
-            Stroke::new((20.0 * units).max(1.0), INK),
-        );
+    let below = ((at.x - 340.0) / 72.0).hypot((at.y - 226.0) / 66.0) < 1.0;
+    let patch = (268.0..412.0).contains(&at.x) && at.y > 176.0 && (at.y < 226.0 || below);
+    let strap_top = 144.0 + (at.x - 106.0) * 0.175;
+    let strap = at.x < 300.0 && (strap_top..strap_top + 27.0).contains(&at.y);
+    if patch || strap {
+        MAGENTA
+    } else if at.distance(pos2(170.0, 232.0)) < 48.0 {
+        ACID
+    } else {
+        INK
     }
 }
 

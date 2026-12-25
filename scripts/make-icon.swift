@@ -2,8 +2,7 @@ import AppKit
 import Foundation
 
 // Draws the same artwork as native/assets/brand.svg and `emblem` in
-// native/src/design/receiver.rs: the magnet from native/assets/magnet.svg in ink
-// on Pirate Signal's acid and magenta tile. Coordinates use the SVG's 1024-unit, y-down space.
+// native/src/design/receiver.rs: the pirate magnet on Pirate Signal's acid tile.
 let folder = "native/assets/Torrent.iconset"
 try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
 
@@ -11,15 +10,16 @@ func color(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> NSColo
     NSColor(deviceRed: r / 255, green: g / 255, blue: b / 255, alpha: a)
 }
 
-// magnet.svg places the magnet at (252, 425) tilted 35°; the logo then centers
-// the trace's (317, 353) on the tile at 1.28x.
-let scaleUp: CGFloat = 1.28
-let tilt = 35 * CGFloat.pi / 180
-func trace(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
-    NSPoint(x: 512 + scaleUp * (x - 317), y: 512 + scaleUp * (y - 353))
+let acid = color(198, 255, 0), magenta = color(255, 46, 166), ink = color(5, 5, 5)
+func rect(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> NSBezierPath {
+    NSBezierPath(rect: NSRect(x: x, y: y, width: width, height: height))
 }
-func magnet(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
-    trace(252 + x * cos(tilt) - y * sin(tilt), 425 + x * sin(tilt) + y * cos(tilt))
+func polygon(_ points: [(CGFloat, CGFloat)]) -> NSBezierPath {
+    let path = NSBezierPath()
+    path.move(to: NSPoint(x: points[0].0, y: points[0].1))
+    for (x, y) in points.dropFirst() { path.line(to: NSPoint(x: x, y: y)) }
+    path.close()
+    return path
 }
 
 for size in [16, 32, 64, 128, 256, 512, 1024] {
@@ -34,54 +34,40 @@ for size in [16, 32, 64, 128, 256, 512, 1024] {
     transform.scaleX(by: 1, yBy: -1)
     transform.concat()
 
-    let tile = NSBezierPath(roundedRect: NSRect(x: 64, y: 64, width: 896, height: 896), xRadius: 200, yRadius: 200)
+    acid.setFill()
+    NSBezierPath(roundedRect: NSRect(x: 64, y: 64, width: 896, height: 896), xRadius: 200, yRadius: 200).fill()
+
+    // The emblem's own canvas is 512 units square.
+    let emblem = NSAffineTransform()
+    emblem.translateX(by: 64, yBy: 81.5)
+    emblem.scale(by: 1.75)
+    emblem.concat()
+
+    let skull = NSBezierPath()
+    skull.move(to: NSPoint(x: 80, y: 338))
+    skull.appendArc(withCenter: NSPoint(x: 256, y: 236), radius: 176, startAngle: 180, endAngle: 360)
+    skull.line(to: NSPoint(x: 432, y: 338))
+    skull.close()
+    ink.setFill()
+    skull.fill()
+
     NSGraphicsContext.saveGraphicsState()
-    tile.addClip()
-    color(198, 255, 0).setFill()
-    tile.fill()
-    let wedge = NSBezierPath()
-    wedge.move(to: NSPoint(x: 960, y: 64))
-    wedge.line(to: NSPoint(x: 960, y: 960))
-    wedge.line(to: NSPoint(x: 476, y: 960))
-    wedge.close()
-    color(255, 46, 166).setFill()
-    wedge.fill()
+    skull.addClip()
+    magenta.setFill()
+    polygon([(80, 139.45), (300, 177.95), (300, 204.95), (80, 166.45)]).fill()
+    rect(268, 176, 144, 50).fill()
+    NSBezierPath(ovalIn: NSRect(x: 268, y: 160, width: 144, height: 132)).addClip()
+    rect(268, 225, 144, 70).fill()
     NSGraphicsContext.restoreGraphicsState()
 
-    color(5, 5, 5).setFill()
-    color(5, 5, 5).setStroke()
-    // Body: the U's centerline (radius 128) stroked 84 wide with flat ends.
-    let body = NSBezierPath()
-    body.move(to: magnet(-128, -95))
-    for step in 0...48 {
-        let angle = CGFloat.pi * (1 - CGFloat(step) / 48)
-        body.line(to: magnet(128 * cos(angle), 128 * sin(angle)))
-    }
-    body.line(to: magnet(128, -95))
-    body.lineWidth = 84 * scaleUp
-    body.lineCapStyle = .butt
-    body.lineJoinStyle = .round
-    body.stroke()
-    // Pole tips.
-    for x in [-170.0, 86.0] as [CGFloat] {
-        let tip = NSBezierPath()
-        tip.move(to: magnet(x, -161))
-        tip.line(to: magnet(x + 84, -161))
-        tip.line(to: magnet(x + 84, -109))
-        tip.line(to: magnet(x, -109))
-        tip.close()
-        tip.fill()
-    }
-    // Attraction sparks.
-    let sparks = NSBezierPath()
-    for (a, b) in [((247.0, 121.0), (250.0, 152.0)), ((300.0, 142.0), (286.0, 166.0)), ((333.0, 181.0), (307.0, 194.0)),
-                   ((461.0, 278.0), (464.0, 309.0)), ((514.0, 299.0), (500.0, 323.0)), ((547.0, 338.0), (521.0, 351.0))] {
-        sparks.move(to: trace(CGFloat(a.0), CGFloat(a.1)))
-        sparks.line(to: trace(CGFloat(b.0), CGFloat(b.1)))
-    }
-    sparks.lineWidth = 17 * scaleUp
-    sparks.lineCapStyle = .round
-    sparks.stroke()
+    acid.setFill()
+    NSBezierPath(ovalIn: NSRect(x: 122, y: 184, width: 96, height: 96)).fill()
+    // The gap between the poles doubles as the nose.
+    NSBezierPath(ovalIn: NSRect(x: 220, y: 270, width: 72, height: 72)).fill()
+    rect(220, 306, 72, 33).fill()
+    magenta.setFill()
+    rect(80, 360, 140, 72).fill()
+    rect(292, 360, 140, 72).fill()
     NSGraphicsContext.restoreGraphicsState()
 
     let data = rep.representation(using: .png, properties: [:])!
