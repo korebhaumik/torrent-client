@@ -17,6 +17,7 @@ editing. Use a feature branch; do not commit or push directly to `main`.
   handles or hold engine locks while rendering.
 - `native/src/search.rs`: HTTP orchestration, mirrors, timeouts, and provider errors.
   `search/parsing.rs` handles pure normalization; `search/cache.rs` bounds cache memory.
+  `search/matching.rs` words queries for providers and filters and ranks results.
 - `native/src/player.rs`: the built-in video player used by `app/cinema.rs`.
   On macOS `player/media.rs` owns all FFmpeg pointers, `player/playback.rs` the
   reader and decoder threads, clock, and buffering, and `player/audio.rs` the sound
