@@ -65,6 +65,11 @@ impl Screen {
         state: StreamStatus,
         p: Palette,
     ) -> View {
+        #[cfg(target_os = "macos")]
+        if let Some(player) = &mut self.player {
+            let playing = player.timeline().is_ok_and(|t| !t.paused);
+            player.sync_power(playing && !self.hidden);
+        }
         if self.hidden {
             return View::Hidden;
         }
@@ -153,6 +158,10 @@ impl Screen {
                             .inner_margin(Margin::symmetric(24, 12)),
                     )
                     .show(ctx, |ui| {
+                        #[cfg(target_os = "macos")]
+                        if let Some(notice) = player.notice() {
+                            muted(ui, notice, p);
+                        }
                         playback_status(ui, &timeline, file, state, p);
                         controls(
                             ui,
@@ -170,7 +179,8 @@ impl Screen {
                     .show(ctx, |ui| {
                         #[cfg(target_os = "macos")]
                         {
-                            if !timeline.paused {
+                            // A paused seek still has to show its picture.
+                            if !timeline.paused || timeline.waiting {
                                 ctx.request_repaint_after(Duration::from_millis(12));
                             }
                             player.paint(ui)

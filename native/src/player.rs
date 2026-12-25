@@ -1,7 +1,14 @@
-//! Native decoders render inside the eframe window. Only the UI
-//! thread owns these objects. The torrent worker supplies a loopback URL.
+//! Video plays inside the eframe window from a loopback URL supplied by the
+//! torrent worker. macOS decodes with the bundled FFmpeg on background threads
+//! and Windows uses Media Foundation. Only the UI thread owns a `Player`.
+#[cfg(target_os = "macos")]
+mod audio;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod media;
+#[cfg(target_os = "macos")]
+mod playback;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::Player;
 #[cfg(windows)]

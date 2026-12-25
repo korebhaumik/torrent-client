@@ -17,11 +17,22 @@ automatically. For a season or a pack, choose **Play** beside the episode you
 want. You can also open torrent details and choose **Stream** beside a video
 under Files. Resume paused downloads first.
 
-Video plays inside Torrent Desktop using AVFoundation on macOS and Media
-Foundation on Windows. No separate player is required for supported codecs.
-MP4 with H.264 video and AAC audio is a good choice. Support for other formats,
-including MKV, depends on the system decoder. If decoding fails, you can opt to
-open the same stream in an installed external player.
+Video plays inside Torrent Desktop. On macOS the app bundles its own decoders,
+so no separate player or codec pack is needed:
+
+- **Files:** MKV, WebM, MP4, MOV, AVI, WMV, TS, M2TS, and MPEG.
+- **Video:** H.264, HEVC, AV1, VP9, VP8, MPEG-1/2/4 (including Xvid and DivX),
+  WMV, VC-1, and Theora, with 10-bit color. HDR10 and HLG are converted to
+  standard brightness. H.264, HEVC, and VP9 use the Mac's video hardware.
+- **Audio:** AAC, AC-3, E-AC-3, DTS, TrueHD, FLAC, ALAC, Opus, Vorbis, MP3, WMA,
+  and PCM, mixed to stereo.
+
+The player uses the file's default audio track and does not show subtitles yet.
+Dolby Vision files without an HDR10 layer play with wrong colors.
+
+Windows uses Media Foundation, where MKV and other formats depend on the codecs
+installed on the PC. If a file cannot be decoded, you can opt to open the same
+stream in an installed external player.
 
 **Blue** on the seek bar shows elapsed video. **Green** marks time ranges
 loaded by the player, including separate ranges after a seek. The buffered
@@ -62,7 +73,11 @@ The temporary URL stays active while the stream is open, including during pauses
 
 ### macOS (Apple Silicon)
 
-Requires macOS and Rust. The build script also uses Apple's Swift tools to generate icons when needed.
+Requires macOS, Rust, Xcode's command line tools, Python 3.10 or later, and
+[Ninja](https://ninja-build.org) (`brew install ninja`). The first build downloads
+and compiles a trimmed [FFmpeg](https://ffmpeg.org) and
+[dav1d](https://www.videolan.org/projects/dav1d.html), which takes a few minutes.
+The result is kept in `.tools/ffmpeg` until `scripts/build-ffmpeg.sh` changes.
 
 ```sh
 ./scripts/build-macos.sh release

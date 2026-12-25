@@ -1,4 +1,4 @@
-use std::{env, error::Error, fs, path::PathBuf};
+use std::{env, error::Error, fs, path::PathBuf, process::Command};
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=assets/windows.manifest");
@@ -13,8 +13,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     for (_, path) in images {
         println!("cargo:rerun-if-changed={path}");
     }
-    if env::var("CARGO_CFG_TARGET_OS")? != "windows" {
-        return Ok(());
+    match env::var("CARGO_CFG_TARGET_OS")?.as_str() {
+        "windows" => {}
+        "macos" => return link_compiler_runtime(),
+        _ => return Ok(()),
     }
 
     let output = PathBuf::from(env::var_os("OUT_DIR").ok_or("Missing Cargo output directory")?);
@@ -46,5 +48,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         .set("OriginalFilename", "Torrent.exe")
         .set_manifest_file("assets/windows.manifest")
         .compile()?;
+    Ok(())
+}
+
+/// FFmpeg checks macOS versions with a helper from Clang's runtime library, which
+/// rustc does not link and link-time optimization removes from Rust's own copy.
+fn link_compiler_runtime() -> Result<(), Box<dyn Error>> {
+    let output = Command::new("/usr/bin/clang")
+        .arg("--print-runtime-dir")
+        .output()?;
+    let folder = PathBuf::from(String::from_utf8(output.stdout)?.trim());
+    let runtime = folder.join("libclang_rt.osx.a");
+    if !runtime.is_file() {
+        return Err(format!("Missing {}. Install Xcode's tools.", runtime.display()).into());
+    }
+    println!("cargo:rustc-link-arg={}", runtime.display());
     Ok(())
 }
