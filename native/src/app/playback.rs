@@ -19,7 +19,7 @@ impl TorrentApp {
             return;
         }
         if ghost(ui, "Stream", None, p)
-            .on_hover_text("Download and play a video in IINA or VLC")
+            .on_hover_text("Download and play a video in Torrent Desktop")
             .clicked()
         {
             self.result_detail = None;
@@ -38,11 +38,12 @@ impl TorrentApp {
 
     pub(super) fn play_file(&mut self, hash: &str, index: usize) {
         let (tx, rx) = watch::channel(StreamStatus::Preparing);
+        let (endpoint, ready) = tokio::sync::oneshot::channel();
         self.engine
-            .send(Command::Stream(hash.to_owned(), index, tx));
+            .send(Command::Stream(hash.to_owned(), index, tx, endpoint));
         self.playback = None;
         self.selected = None;
-        self.monitor = Some(monitor::Monitor::new(hash, index, rx));
+        self.monitor = Some(monitor::Monitor::new(hash, index, rx, ready));
     }
 
     pub(super) fn playback_modal(&mut self, ctx: &Context, snapshot: &Snapshot, p: Palette) {

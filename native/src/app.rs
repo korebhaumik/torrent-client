@@ -1,3 +1,4 @@
+mod cinema;
 mod details;
 mod dialogs;
 mod monitor;
@@ -1283,6 +1284,10 @@ impl eframe::App for TorrentApp {
         }
         self.search_if_due(ctx);
         let snapshot = self.engine.snapshot();
+        if self.player_screen(ctx, _frame, &snapshot, p) {
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) && !self.adding {
             if self.add_open {
                 self.add_open = false;
@@ -1429,6 +1434,7 @@ impl eframe::App for TorrentApp {
         if let Some(task) = self.search_task.take() {
             task.abort();
         }
+        self.monitor = None;
         self.engine.shutdown();
     }
 }

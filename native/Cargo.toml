@@ -19,6 +19,7 @@ httparse = "1"
 librqbit = { version = "=8.1.1", default-features = false, features = ["rust-tls"] }
 open = "5"
 rand = "0.9"
+raw-window-handle = "0.6"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 rfd = "0.15"
@@ -28,7 +29,16 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["CVPixelBuffer", "CVReturn"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSURL", "NSString", "NSArray", "NSDictionary", "objc2-core-foundation"] }
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "AVTime", "objc2-core-media", "objc2-core-video"] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = ["CMTime", "CMTimeRange"] }
+
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.61.3", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
+windows-core = "0.61"
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
 [build-dependencies]

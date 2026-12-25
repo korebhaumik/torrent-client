@@ -17,9 +17,19 @@ automatically. For a season or a pack, choose **Play** beside the episode you
 want. You can also open torrent details and choose **Stream** beside a video
 under Files. Resume paused downloads first.
 
-On macOS, install IINA or VLC in Applications. Torrent Desktop prefers IINA
-when both are present. On Windows, install VLC in its standard Program Files
-location. Keep Torrent Desktop open while watching.
+Video plays inside Torrent Desktop using AVFoundation on macOS and Media
+Foundation on Windows. No separate player is required for supported codecs.
+MP4 with H.264 video and AAC audio is a good choice. Support for other formats,
+including MKV, depends on the system decoder. If decoding fails, you can opt to
+open the same stream in an installed external player.
+
+**Blue** on the seek bar shows elapsed video. **Green** marks time ranges
+loaded by the player, including separate ranges after a seek. The buffered
+seconds count stops at the first gap ahead of the playhead. Click or drag
+to seek. Press **Space** to pause or resume, **← / →** to jump 10 seconds,
+**M** to mute and **F** for fullscreen. **Esc** leaves fullscreen or returns
+to the library. Playback continues in the background until you close the player
+with **×**. Select the play icon in the stream monitor to return to the video.
 
 The player receives a temporary, file-specific localhost URL. Torrent Desktop
 starts with a speed-dependent target of 4–64 MiB of contiguous verified video,
@@ -28,15 +38,16 @@ aiming for roughly 60–120 seconds (32–256 MiB) ahead of the player's request
 A speed drop increases the target quickly. Sustained recovery reduces it gradually.
 The reserve uses downloaded pieces on disk.
 
-The stream monitor shows estimated seconds of contiguous, verified video ahead
-of the player's latest read, within the current read-ahead window. The player
-may cache additional data. The bar tracks the startup or playback reserve.
+The library stream monitor shows the same buffered seconds as the built-in
+player. During startup or external playback it estimates seconds from contiguous
+verified pieces in the read-ahead window. The bar tracks the reserve target.
 Choose **Float** for a compact always-on-top window, **Dock** to return it,
 or **Stop stream** to disconnect the player and keep downloading.
 
 **Speed sufficient** means the torrent is downloading at least 25% faster than
 estimated demand. **Little headroom** means it currently keeps up with less margin.
-**Too slow** means it falls short. For MP4 and MOV files with a readable movie
+**Too slow** means it falls short. The built-in player uses the file size and duration
+to estimate average demand. During startup, for MP4 and MOV with a readable movie
 header in the first 4 KiB the app uses duration to estimate average bitrate.
 Otherwise it assumes an hour of video and refines the estimate using the player's
 read rate. Seeking starts a new read window. Other files in the torrent can
@@ -45,7 +56,7 @@ contribute to the speed estimate, and missing pieces can still cause stalls.
 The entire torrent continues downloading, including other episodes,
 even after you close the player or cancel startup. Starting another stream,
 pausing or removing the torrent, or quitting Torrent Desktop ends the stream.
-An unused URL expires after 15 minutes without connections.
+The temporary URL stays active while the stream is open, including during pauses.
 
 ## Build and run
 

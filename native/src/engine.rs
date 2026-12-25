@@ -19,7 +19,12 @@ use tokio::sync::mpsc as channel;
 
 pub enum Command {
     AddMagnet(String),
-    Stream(String, usize, tokio::sync::watch::Sender<StreamStatus>),
+    Stream(
+        String,
+        usize,
+        tokio::sync::watch::Sender<StreamStatus>,
+        tokio::sync::oneshot::Sender<String>,
+    ),
     AddFile(PathBuf),
     Pause(String),
     Resume(String),
@@ -273,7 +278,7 @@ impl Worker {
         }
         let requested_pause = matches!(command, Command::Pause(_));
         match command {
-            Command::Stream(hash, index, progress) => {
+            Command::Stream(hash, index, progress, endpoint) => {
                 let handle = session
                     .with_torrents(|it| {
                         it.filter(|(_, h)| h.info_hash().as_string() == hash)
@@ -291,7 +296,9 @@ impl Worker {
                 *playback = Some((
                     hash,
                     tokio::spawn(async move {
-                        if let Err(e) = crate::streaming::play(handle, index, progress).await {
+                        if let Err(e) =
+                            crate::streaming::play(handle, index, progress, endpoint).await
+                        {
                             let _ = tx.send(Err(format!("Cannot stream video. {e:#}")));
                         }
                     }),

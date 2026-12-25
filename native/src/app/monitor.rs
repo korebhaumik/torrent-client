@@ -8,20 +8,27 @@ pub(super) struct Monitor {
     index: usize,
     updates: watch::Receiver<StreamStatus>,
     floating: bool,
+    screen: cinema::Screen,
 }
 
 impl Monitor {
-    pub(super) fn new(hash: &str, index: usize, updates: watch::Receiver<StreamStatus>) -> Self {
+    pub(super) fn new(
+        hash: &str,
+        index: usize,
+        updates: watch::Receiver<StreamStatus>,
+        endpoint: tokio::sync::oneshot::Receiver<String>,
+    ) -> Self {
         Self {
             hash: hash.into(),
             index,
             updates,
             floating: false,
+            screen: cinema::Screen::new(endpoint),
         }
     }
 }
 
-fn speed_status(stats: BufferStats) -> (&'static str, Color32) {
+pub(super) fn speed_status(stats: BufferStats) -> (&'static str, Color32) {
     if stats.through_end {
         ("Buffered to end", GREEN)
     } else if stats.download_bps < stats.demand_bps {
@@ -34,6 +41,46 @@ fn speed_status(stats: BufferStats) -> (&'static str, Color32) {
 }
 
 impl TorrentApp {
+    pub(super) fn player_screen(
+        &mut self,
+        ctx: &Context,
+        frame: &eframe::Frame,
+        snapshot: &Snapshot,
+        p: Palette,
+    ) -> bool {
+        let Some(monitor) = self.monitor.as_mut() else {
+            return false;
+        };
+        if monitor.updates.has_changed().is_err() {
+            monitor.screen.exit_fullscreen(ctx);
+            self.monitor = None;
+            return false;
+        }
+        let Some(t) = snapshot.torrents.iter().find(|t| t.hash == monitor.hash) else {
+            return false;
+        };
+        let Some(file) = t.files.get(monitor.index) else {
+            return false;
+        };
+        if self.add_open
+            || self.settings_open
+            || self.deleting.is_some()
+            || self.selected.is_some()
+            || self.playback.is_some()
+        {
+            return false;
+        }
+        let state = *monitor.updates.borrow();
+        match monitor.screen.show(ctx, frame, file, state, p) {
+            cinema::View::Hidden => false,
+            cinema::View::Open => true,
+            cinema::View::Closed => {
+                self.monitor = None;
+                true
+            }
+        }
+    }
+
     pub(super) fn stream_monitor(&mut self, ctx: &Context, snapshot: &Snapshot, p: Palette) {
         let Some(monitor) = self.monitor.as_mut() else {
             return;
@@ -102,6 +149,13 @@ impl TorrentApp {
 impl Monitor {
     fn draw(&mut self, ui: &mut Ui, file: &TorrentFile, state: StreamStatus, p: Palette) -> bool {
         let full = file.completed == file.size;
+        let timeline = self.screen.timeline();
+        let state = match (&timeline, state) {
+            (Some(t), StreamStatus::Streaming(s)) => {
+                StreamStatus::Streaming(cinema::playback_stats(s, t, file.size))
+            }
+            _ => state,
+        };
         let stats = match state {
             StreamStatus::Buffering(stats) | StreamStatus::Streaming(stats) => Some(stats),
             _ => None,
@@ -116,7 +170,14 @@ impl Monitor {
         let mut stop = false;
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.horizontal(|ui| {
-            icon_badge(ui, Glyph::Play, BLUE, p, 30.0);
+            if self.screen.can_show() {
+                if icon_button(ui, Glyph::Play, "Show video player", p).clicked() {
+                    self.screen.expand();
+                    self.floating = false;
+                }
+            } else {
+                icon_badge(ui, Glyph::Play, BLUE, p, 30.0);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 stop = ghost(ui, if starting { "Cancel" } else { "Stop stream" }, None, p)
                     .on_hover_text("End this stream and keep downloading")
@@ -151,6 +212,8 @@ impl Monitor {
         ui.horizontal(|ui| {
             let lead = if full {
                 "Available offline".to_owned()
+            } else if let Some(t) = &timeline {
+                format!("{} s buffered", t.ahead() as u64)
             } else if let Some(s) = stats {
                 format!("≈ {} s {}",s.seconds(), if starting {"buffered"} else {"ahead"})
             } else if starting {
@@ -159,7 +222,11 @@ impl Monitor {
                 "Stream ready".into()
             };
             ui.label(display(lead,19.0).color(p.text))
-                .on_hover_text("Estimated from verified pieces beyond the player's latest read. The player may also cache video.");
+                .on_hover_text(if timeline.is_some() {
+                    "Continuous video loaded ahead of the playback position"
+                } else {
+                    "Estimated from verified pieces beyond the player's latest read. The player may also cache video."
+                });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 status_pill(ui,label,tone,p).on_hover_text("Speed sufficient means the torrent is downloading at least 25% faster than estimated demand. Missing pieces can still cause pauses.");
             });
@@ -212,7 +279,7 @@ mod tests {
         let ctx = Context::default();
         ctx.set_fonts(fonts());
         let (_, rx) = watch::channel(StreamStatus::Preparing);
-        let mut monitor = Monitor::new("fixture", 0, rx);
+        let mut monitor = Monitor::new("fixture", 0, rx, tokio::sync::oneshot::channel().1);
         monitor.floating = true;
         let file = TorrentFile {
             name: "A long episode name ".repeat(20),

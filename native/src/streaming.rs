@@ -54,6 +54,14 @@ impl Video {
         if file.len == 0 {
             bail!("Empty video file");
         }
+        // Keep only the recognized suffix so native decoders can identify the
+        // container without putting the torrent path in the local URL.
+        let suffix = file
+            .relative_filename
+            .extension()
+            .and_then(|s| s.to_str())
+            .context("Missing video extension")?
+            .to_ascii_lowercase();
         let token = rand::random::<u128>();
         Ok(Self {
             torrent,
@@ -63,7 +71,7 @@ impl Video {
             media_rate: None,
             piece_size: meta.lengths.default_piece_length().into(),
             mime,
-            path: format!("/{token:032x}/video"),
+            path: format!("/{token:032x}/video.{suffix}"),
         })
     }
 
@@ -97,7 +105,7 @@ impl Video {
                         .find_map(|rx| *rx.borrow());
                     progress.send_replace(latest.map_or(StreamStatus::Waiting, StreamStatus::Streaming));
                 }
-                _ = tokio::time::sleep(Duration::from_secs(900)), if clients.is_empty() => return Ok(()),
+
             }
         }
     }
@@ -227,9 +235,10 @@ pub(crate) async fn play(
     torrent: Arc<ManagedTorrent>,
     index: usize,
     progress: watch::Sender<StreamStatus>,
+    endpoint: tokio::sync::oneshot::Sender<String>,
 ) -> Result<()> {
     let mut video = Video::new(torrent, index)?;
-    let player = crate::platform::video_player()?;
+
     tokio::select! {
         _ = progress.closed() => return Ok(()),
         result = video.buffer(&progress) => result?,
@@ -239,7 +248,9 @@ pub(crate) async fn play(
         return Ok(());
     }
     let url = format!("http://{}{}", listener.local_addr()?, video.path);
-    tokio::task::spawn_blocking(move || crate::platform::launch_video(player, &url)).await??;
+    if endpoint.send(url).is_err() {
+        return Ok(());
+    }
     Arc::new(video).serve(listener, progress).await
 }
 

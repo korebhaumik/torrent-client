@@ -1,0 +1,445 @@
+use super::*;
+use crate::player::{Player, Timeline};
+use raw_window_handle::HasWindowHandle;
+use tokio::sync::oneshot;
+
+pub(super) enum View {
+    Hidden,
+    Open,
+    Closed,
+}
+
+pub(super) struct Screen {
+    endpoint: oneshot::Receiver<String>,
+    url: Option<String>,
+    player: Option<Player>,
+    error: Option<String>,
+    hidden: bool,
+    fullscreen: bool,
+    drag: Option<f64>,
+    volume: f32,
+    muted: bool,
+}
+
+impl Screen {
+    pub(super) fn new(endpoint: oneshot::Receiver<String>) -> Self {
+        Self {
+            endpoint,
+            url: None,
+            player: None,
+            error: None,
+            hidden: false,
+            fullscreen: false,
+            drag: None,
+            volume: 1.0,
+            muted: false,
+        }
+    }
+
+    pub(super) fn can_show(&self) -> bool {
+        self.url.is_some()
+    }
+
+    pub(super) fn timeline(&self) -> Option<Timeline> {
+        let mut t = self.player.as_ref()?.timeline().ok()?;
+        t.normalize();
+        (t.duration > 0.0).then_some(t)
+    }
+
+    pub(super) fn expand(&mut self) {
+        self.hidden = false;
+    }
+
+    pub(super) fn exit_fullscreen(&mut self, ctx: &Context) {
+        if self.fullscreen {
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+            self.fullscreen = false;
+        }
+    }
+
+    pub(super) fn show(
+        &mut self,
+        ctx: &Context,
+        frame: &eframe::Frame,
+        file: &TorrentFile,
+        state: StreamStatus,
+        p: Palette,
+    ) -> View {
+        if self.hidden {
+            return View::Hidden;
+        }
+        if self.url.is_none() {
+            let Ok(url) = self.endpoint.try_recv() else {
+                return View::Hidden;
+            };
+            let opened = frame
+                .window_handle()
+                .map_err(anyhow::Error::from)
+                .and_then(|handle| Player::new(handle, &url));
+            match opened {
+                Ok(player) => self.player = Some(player),
+                Err(e) => self.error = Some(e.to_string()),
+            }
+            self.url = Some(url);
+        }
+        let escape = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        let mut hide = escape && !self.fullscreen;
+        let mut close = false;
+        let mut toggle_full = (escape && self.fullscreen)
+            || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F));
+        TopBottomPanel::top("video-title")
+            .frame(
+                Frame::new()
+                    .fill(p.panel)
+                    .inner_margin(Margin::symmetric(20, 10)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    hide |= ghost(ui, "Library", Some(Glyph::Library), p)
+                        .on_hover_text("Return to the library and keep playing")
+                        .clicked();
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        close =
+                            icon_button(ui, Glyph::Close, "Stop stream and keep downloading", p)
+                                .clicked();
+                        toggle_full |= ghost(
+                            ui,
+                            if self.fullscreen {
+                                "Exit fullscreen"
+                            } else {
+                                "Fullscreen"
+                            },
+                            Some(Glyph::External),
+                            p,
+                        )
+                        .on_hover_text("F")
+                        .clicked();
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            let title = file
+                                .path
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or(&file.name);
+                            ui.add(Label::new(display(title, 16.0).color(p.text)).truncate())
+                                .on_hover_text(&file.name);
+                        });
+                    });
+                });
+            });
+        if close || hide {
+            self.exit_fullscreen(ctx);
+            if close {
+                return View::Closed;
+            }
+            #[cfg(windows)]
+            if let Some(player) = &self.player {
+                let _ = player.place(None);
+            }
+            self.hidden = true;
+            self.drag = None;
+            return View::Hidden;
+        }
+        if toggle_full {
+            self.fullscreen = !self.fullscreen;
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
+        }
+        if let Some(player) = &mut self.player {
+            let result = player.timeline().and_then(|mut timeline| {
+                timeline.normalize();
+                let control = TopBottomPanel::bottom("transport")
+                    .frame(
+                        Frame::new()
+                            .fill(p.panel)
+                            .inner_margin(Margin::symmetric(24, 12)),
+                    )
+                    .show(ctx, |ui| {
+                        playback_status(ui, &timeline, file, state, p);
+                        controls(
+                            ui,
+                            player,
+                            &timeline,
+                            &mut self.drag,
+                            &mut self.volume,
+                            &mut self.muted,
+                            p,
+                        )
+                    });
+                control.inner?;
+                CentralPanel::default()
+                    .frame(Frame::new().fill(Color32::BLACK))
+                    .show(ctx, |ui| {
+                        #[cfg(target_os = "macos")]
+                        {
+                            if !timeline.paused {
+                                ctx.request_repaint_after(Duration::from_millis(12));
+                            }
+                            player.paint(ui)
+                        }
+                        #[cfg(windows)]
+                        {
+                            let area = ui.max_rect();
+                            let scale = ctx.pixels_per_point();
+                            player.place(Some(
+                                [area.left(), area.top(), area.width(), area.height()]
+                                    .map(|v| (v * scale).round() as i32),
+                            ))
+                        }
+                    })
+                    .inner
+            });
+            if let Err(error) = result {
+                self.error = Some(error.to_string());
+                self.player = None;
+            }
+        }
+        if let Some(error) = &self.error {
+            let mut external = false;
+            CentralPanel::default().frame(Frame::new().fill(p.bg).inner_margin(32)).show(ctx,|ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(48.0);
+                    ui.label(display("Cannot play this video",22.0).color(p.text));
+                    ui.label(error);
+                    muted(ui,"Check the file format and available peers. The download will continue.",p);
+                    ui.add_space(12.0);
+                    external=secondary(ui,"Try an external player",Some(Glyph::External),p).clicked();
+                });
+            });
+            if external && let Some(url) = self.url.clone() {
+                let result = crate::platform::video_player()
+                    .and_then(|player| crate::platform::launch_video(player, &url));
+                match result {
+                    Ok(()) => {
+                        self.hidden = true;
+                        self.exit_fullscreen(ctx);
+                    }
+                    Err(e) => self.error = Some(e.to_string()),
+                }
+            }
+        }
+        View::Open
+    }
+}
+
+fn clock(seconds: f64) -> String {
+    let secs = seconds.max(0.0) as u64;
+    if secs >= 3600 {
+        format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+    } else {
+        format!("{}:{:02}", secs / 60, secs % 60)
+    }
+}
+
+pub(super) fn playback_stats(mut stats: BufferStats, t: &Timeline, size: u64) -> BufferStats {
+    if t.duration > 0.0 {
+        stats.demand_bps = (size as f64 / t.duration).ceil() as u64;
+        // The decoder can have minutes cached beyond the server's read cursor.
+        stats.buffered = (t.ahead() * stats.demand_bps as f64) as u64;
+        stats.through_end = t.position + t.ahead() >= t.duration;
+    }
+    stats
+}
+
+fn playback_status(ui: &mut Ui, t: &Timeline, file: &TorrentFile, state: StreamStatus, p: Palette) {
+    ui.horizontal(|ui| {
+        status_pill(
+            ui,
+            &format!("{} s buffered", t.ahead().floor() as u64),
+            GREEN,
+            p,
+        )
+        .on_hover_text("Green marks the video loaded by the player. Blue shows playback progress.");
+        if t.waiting && !t.paused {
+            muted(ui, "Buffering…", p);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if file.completed == file.size {
+                status_pill(ui, "Available offline", GREEN, p);
+            } else if let StreamStatus::Streaming(stats) = state {
+                let stats = playback_stats(stats, t, file.size);
+                let (label, tone) = monitor::speed_status(stats);
+                status_pill(ui, label, tone, p);
+                muted(
+                    ui,
+                    format!(
+                        "Download {}   ·   Est. need {}   ·   {} on disk",
+                        speed(stats.download_bps as f64),
+                        speed(stats.demand_bps as f64),
+                        bytes(file.completed as f64)
+                    ),
+                    p,
+                );
+            } else {
+                muted(
+                    ui,
+                    format!("{} downloaded", bytes(file.completed as f64)),
+                    p,
+                );
+            }
+        });
+    });
+}
+
+fn controls(
+    ui: &mut Ui,
+    player: &Player,
+    t: &Timeline,
+    drag: &mut Option<f64>,
+    volume: &mut f32,
+    muted_audio: &mut bool,
+    p: Palette,
+) -> anyhow::Result<()> {
+    let key = |key| ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, key));
+    let mut toggle = key(Key::Space);
+    let mut mute = key(Key::M);
+    let mut shift = if key(Key::ArrowLeft) {
+        -10.0
+    } else if key(Key::ArrowRight) {
+        10.0
+    } else {
+        0.0
+    };
+    let mut volume_changed = false;
+    let mut seek = seek_bar(ui, t, drag, p);
+    let finished = t.duration > 0.0 && t.position >= t.duration - 0.1 && t.paused;
+    ui.horizontal(|ui| {
+        let (label, icon) = if finished {
+            ("Replay", Glyph::Refresh)
+        } else if t.paused {
+            ("Play", Glyph::Play)
+        } else {
+            ("Pause", Glyph::Pause)
+        };
+        toggle |= action(ui, label, Some(icon), ButtonKind::Primary, p)
+            .on_hover_text("Space")
+            .clicked();
+        if ghost(ui, "−10 s", None, p)
+            .on_hover_text("Seek back 10 seconds · Left arrow")
+            .clicked()
+        {
+            shift = -10.0;
+        }
+        if ghost(ui, "+10 s", None, p)
+            .on_hover_text("Seek forward 10 seconds · Right arrow")
+            .clicked()
+        {
+            shift = 10.0;
+        }
+        ui.label(
+            RichText::new(format!(
+                "{}  /  {}",
+                clock(drag.unwrap_or(t.position)),
+                clock(t.duration)
+            ))
+            .monospace()
+            .color(p.text),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().slider_width = 90.0;
+            volume_changed = ui
+                .add(
+                    Slider::new(volume, 0.0..=1.0)
+                        .show_value(false)
+                        .text("Volume"),
+                )
+                .changed();
+            mute |= ghost(ui, if *muted_audio { "Unmute" } else { "Mute" }, None, p)
+                .on_hover_text("M")
+                .clicked();
+        });
+    });
+    if t.duration > 0.0 && shift != 0.0 {
+        seek = Some((t.position + shift).clamp(0.0, t.duration));
+    }
+    if let Some(to) = seek {
+        player.seek(to)?;
+    }
+    if toggle {
+        if finished {
+            player.seek(0.0)?;
+        }
+        player.pause(!t.paused)?;
+    }
+    if mute || volume_changed {
+        *muted_audio = mute && !*muted_audio;
+        player.volume(if *muted_audio { 0.0 } else { *volume })?;
+    }
+    Ok(())
+}
+
+// Keep the accessible slider for pointer capture and keyboard interaction.
+// The custom track paints each loaded time range separately, preserving gaps.
+fn seek_bar(ui: &mut Ui, t: &Timeline, drag: &mut Option<f64>, p: Palette) -> Option<f64> {
+    let mut value = drag.unwrap_or(t.position);
+    let response = ui
+        .scope(|ui| {
+            ui.set_opacity(0.0);
+            ui.spacing_mut().slider_width = ui.available_width();
+            ui.spacing_mut().interact_size.y = 22.0;
+            ui.add_enabled(
+                t.duration > 0.0,
+                Slider::new(&mut value, 0.0..=t.duration.max(0.01))
+                    .show_value(false)
+                    .smart_aim(false),
+            )
+        })
+        .inner;
+    response.widget_info(|| {
+        WidgetInfo::slider(
+            ui.is_enabled() && t.duration > 0.0,
+            value,
+            "Playback position in seconds",
+        )
+    });
+    let rect = response.rect;
+    let rail = rect.shrink2(vec2(rect.height() / 2.5, (rect.height() - 6.0) / 2.0));
+    let x = |seconds: f64| {
+        lerp(
+            rail.x_range(),
+            (seconds / t.duration.max(0.01)).clamp(0.0, 1.0) as f32,
+        )
+    };
+    let paint = |start, end, color| {
+        if end > start {
+            ui.painter().rect_filled(
+                Rect::from_x_y_ranges(x(start)..=x(end), rail.y_range()),
+                3,
+                color,
+            );
+        }
+    };
+    ui.painter().rect_filled(rail, 3, p.border);
+    for &(start, end) in &t.ranges {
+        paint(start, end, GREEN);
+    }
+    paint(0.0, value, BLUE);
+    let center = pos2(x(value), rail.center().y);
+    ui.painter().circle_filled(
+        center,
+        if response.hovered() || response.dragged() {
+            8.0
+        } else {
+            6.5
+        },
+        BLUE,
+    );
+    ui.painter().circle_filled(center, 3.5, Color32::WHITE);
+    if response.has_focus() {
+        ui.painter()
+            .rect_stroke(rect, 5, Stroke::new(1.0_f32, BLUE), StrokeKind::Inside);
+    }
+    if let Some(pos) = response.hover_pos() {
+        let hover = remap_clamp(pos.x, rail.x_range(), 0.0..=1.0);
+        response
+            .clone()
+            .on_hover_text_at_pointer(clock(f64::from(hover) * t.duration));
+    }
+    if response.dragged() {
+        *drag = Some(value);
+        None
+    } else if response.drag_stopped() || response.changed() {
+        *drag = None;
+        Some(value)
+    } else {
+        None
+    }
+}
