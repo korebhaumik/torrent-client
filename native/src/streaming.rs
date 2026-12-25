@@ -1,4 +1,6 @@
 mod buffer;
+mod mp4;
+use crate::model::{BufferStats, StreamStatus};
 use anyhow::{Context, Result, bail};
 use librqbit::ManagedTorrent;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,6 +35,7 @@ struct Video {
     length: u64,
     offset: u64,
     piece_size: u64,
+    media_rate: Option<u64>,
     mime: &'static str,
     path: String,
 }
@@ -57,27 +60,53 @@ impl Video {
             index,
             length: file.len,
             offset: file.offset_in_torrent,
+            media_rate: None,
             piece_size: meta.lengths.default_piece_length().into(),
             mime,
             path: format!("/{token:032x}/video"),
         })
     }
 
-    async fn serve(self: Arc<Self>, listener: TcpListener) -> Result<()> {
+    async fn serve(
+        self: Arc<Self>,
+        listener: TcpListener,
+        progress: watch::Sender<StreamStatus>,
+    ) -> Result<()> {
         let mut clients = JoinSet::new();
+        let mut reports = Vec::new();
+        let mut tick = tokio::time::interval(Duration::from_millis(500));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        progress.send_replace(StreamStatus::Waiting);
         loop {
             tokio::select! {
                 accepted = listener.accept(), if clients.len() < 8 => {
                     let (socket, _) = accepted?;
-                    clients.spawn(self.clone().respond(socket));
+                    let (tx,rx) = watch::channel(None);
+                    reports.push(rx);
+                    clients.spawn(self.clone().respond(socket,tx));
                 }
-                Some(_) = clients.join_next(), if !clients.is_empty() => {}
+                _ = progress.closed() => return Ok(()),
+                Some(_) = clients.join_next(), if !clients.is_empty() => {
+                    reports.retain(|rx| rx.has_changed().is_ok());
+                    if reports.is_empty() { progress.send_replace(StreamStatus::Waiting); }
+                }
+                _ = tick.tick(), if !clients.is_empty() => {
+                    // Prefer the latest active seek. HEAD requests and completed
+                    // index probes must not overwrite the main video's readings.
+                    let latest = reports.iter().rev().filter(|rx| rx.has_changed().is_ok())
+                        .find_map(|rx| *rx.borrow());
+                    progress.send_replace(latest.map_or(StreamStatus::Waiting, StreamStatus::Streaming));
+                }
                 _ = tokio::time::sleep(Duration::from_secs(900)), if clients.is_empty() => return Ok(()),
             }
         }
     }
 
-    async fn respond(self: Arc<Self>, mut socket: TcpStream) -> Result<()> {
+    async fn respond(
+        self: Arc<Self>,
+        mut socket: TcpStream,
+        report: watch::Sender<Option<BufferStats>>,
+    ) -> Result<()> {
         let mut buf = vec![0; 16384];
         let size = timeout(Duration::from_secs(5), async {
             let mut size = 0;
@@ -136,7 +165,7 @@ impl Video {
         tokio::select! {
             result = &mut send => result,
             // Optional read-ahead must never interrupt the primary reader.
-            _ = self.prefetch(&cursor, end) => send.await,
+            _ = self.prefetch(&cursor, end, &report) => send.await,
         }
     }
 
@@ -197,9 +226,9 @@ fn byte_range(value: &[u8], length: u64) -> Option<(u64, u64)> {
 pub(crate) async fn play(
     torrent: Arc<ManagedTorrent>,
     index: usize,
-    progress: watch::Sender<f32>,
+    progress: watch::Sender<StreamStatus>,
 ) -> Result<()> {
-    let video = Arc::new(Video::new(torrent, index)?);
+    let mut video = Video::new(torrent, index)?;
     let player = crate::platform::video_player()?;
     tokio::select! {
         _ = progress.closed() => return Ok(()),
@@ -211,8 +240,7 @@ pub(crate) async fn play(
     }
     let url = format!("http://{}{}", listener.local_addr()?, video.path);
     tokio::task::spawn_blocking(move || crate::platform::launch_video(player, &url)).await??;
-    drop(progress);
-    video.serve(listener).await
+    Arc::new(video).serve(listener, progress).await
 }
 
 #[cfg(test)]
@@ -279,23 +307,35 @@ mod tests {
             .into_handle()
             .context("Expected a torrent handle")?;
         timeout(Duration::from_secs(10), handle.wait_until_initialized()).await??;
-        let video = Video::new(handle, 0)?;
-        let (tx, rx) = watch::channel(0.0);
+        let mut video = Video::new(handle, 0)?;
+        let (tx, rx) = watch::channel(StreamStatus::Preparing);
         timeout(Duration::from_secs(2), video.buffer(&tx)).await??;
-        assert_eq!(*rx.borrow(), 1.0);
-        let cursor = AtomicU64::new(0);
-        let end = video.length - 1;
-        // The missing piece is outside the ordinary 32 MiB read window.
-        timeout(
-            Duration::from_secs(2),
-            video.prefetch(&cursor, 35 * mib as u64 - 1),
+        assert!(matches!(*rx.borrow(), StreamStatus::Buffering(stats) if stats.fraction() == 1.0));
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let video = Arc::new(video);
+        let url = format!("http://{}{}", listener.local_addr()?, video.path);
+        let task = tokio::spawn(video.clone().serve(listener, tx));
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(10))
+            .build()?;
+        // Hold the socket open without draining it, like a player's bounded cache.
+        let response = client.get(url).send().await?;
+        let mut rx = rx;
+        let sample = *timeout(
+            Duration::from_secs(5),
+            rx.wait_for(|status| matches!(status, StreamStatus::Streaming(_))),
         )
         .await??;
-        assert!(
-            timeout(Duration::from_millis(200), video.prefetch(&cursor, end))
-                .await
-                .is_err()
-        );
+        let StreamStatus::Streaming(sample) = sample else {
+            anyhow::bail!("Expected active range");
+        };
+        assert!(sample.buffered > 0 && sample.buffered <= 35 * mib as u64);
+        assert!(sample.seconds() > 0 && sample.seconds() <= 140);
+        assert!(!sample.through_end);
+        drop(response);
+        drop(rx);
+        timeout(Duration::from_secs(3), task).await???;
         // A seek past the gap must be independent of the old reserve.
         let mut reader = video.torrent.clone().stream(0)?;
         reader.seek(SeekFrom::Start(37 * mib as u64)).await?;
@@ -346,19 +386,21 @@ mod tests {
         timeout(Duration::from_secs(10), torrent.wait_until_initialized()).await??;
         assert!(!torrent.stats().finished);
         assert!(Video::new(torrent.clone(), 0).is_err());
-        let video = Arc::new(Video::new(torrent, 1)?);
-        let (tx, rx) = watch::channel(0.0);
+        let mut video = Video::new(torrent, 1)?;
+        let (tx, mut rx) = watch::channel(StreamStatus::Preparing);
         assert!(
             timeout(Duration::from_millis(150), video.buffer(&tx))
                 .await
                 .is_err()
         );
         // Only the verified prefix counts, even though the last piece is available.
-        assert_eq!(*rx.borrow(), (16384 - 123) as f32 / 49029.0);
+        assert!(
+            matches!(*rx.borrow(), StreamStatus::Buffering(stats) if stats.buffered == 16384 - 123 && stats.target == 49029)
+        );
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let base = format!("http://{}", listener.local_addr()?);
         let url = format!("{base}{}", video.path);
-        let task = tokio::spawn(video.serve(listener));
+        let task = tokio::spawn(Arc::new(video).serve(listener, tx));
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(3))
@@ -374,6 +416,15 @@ mod tests {
         assert_eq!(first.headers()["content-range"], "bytes 0-200/49029");
         assert_eq!(first.bytes().await?.as_ref(), &data[123..324]);
         let hole = range("bytes=16384-16400").await?;
+        timeout(
+            Duration::from_secs(3),
+            rx.wait_for(|state| {
+                matches!(state,
+                    StreamStatus::Streaming(stats) if stats.buffered == 0 && !stats.through_end
+                )
+            }),
+        )
+        .await??;
         assert!(
             timeout(Duration::from_millis(150), hole.bytes())
                 .await
@@ -383,7 +434,13 @@ mod tests {
             range("bytes=-100").await?.bytes().await?.as_ref(),
             &data[49052..]
         );
-        task.abort();
+        timeout(
+            Duration::from_secs(3),
+            rx.wait_for(|state| matches!(state, StreamStatus::Waiting)),
+        )
+        .await??;
+        drop(rx);
+        timeout(Duration::from_secs(3), task).await???;
         session.stop().await;
         Ok(())
     }

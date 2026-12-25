@@ -28,10 +28,21 @@ aiming for roughly 60–120 seconds (32–256 MiB) ahead of the player's request
 A speed drop increases the target quickly. Sustained recovery reduces it gradually.
 The reserve uses downloaded pieces on disk.
 
-Before playback the app estimates demand from file size assuming an hour of video.
-It then uses the player's recent read rate, which may differ from the actual
-bitrate. Seeking starts a new read window. Slow or missing peers can still cause
-stalls. The entire torrent continues downloading, including other episodes,
+The stream monitor shows estimated seconds of contiguous, verified video ahead
+of the player's latest read, within the current read-ahead window. The player
+may cache additional data. The bar tracks the startup or playback reserve.
+Choose **Float** for a compact always-on-top window, **Dock** to return it,
+or **Stop stream** to disconnect the player and keep downloading.
+
+**Speed sufficient** means the torrent is downloading at least 25% faster than
+estimated demand. **Little headroom** means it currently keeps up with less margin.
+**Too slow** means it falls short. For MP4 and MOV files with a readable movie
+header in the first 4 KiB the app uses duration to estimate average bitrate.
+Otherwise it assumes an hour of video and refines the estimate using the player's
+read rate. Seeking starts a new read window. Other files in the torrent can
+contribute to the speed estimate, and missing pieces can still cause stalls.
+
+The entire torrent continues downloading, including other episodes,
 even after you close the player or cancel startup. Starting another stream,
 pausing or removing the torrent, or quitting Torrent Desktop ends the stream.
 An unused URL expires after 15 minutes without connections.

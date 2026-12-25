@@ -1,4 +1,5 @@
 use super::Video;
+use crate::model::{BufferStats, StreamStatus};
 use anyhow::{Context, Result};
 use std::{
     io::SeekFrom,
@@ -22,9 +23,9 @@ struct Reserve {
 }
 
 impl Reserve {
-    fn new(length: u64, speed: u64) -> Self {
+    fn new(length: u64, speed: u64, media_rate: Option<u64>) -> Self {
         // Before the player connects, use a bounded one-hour estimate.
-        let demand = (length / 3600).clamp(MIB / 4, 8 * MIB);
+        let demand = media_rate.unwrap_or_else(|| (length / 3600).clamp(MIB / 4, 8 * MIB));
         let mut reserve = Self {
             demand,
             risk: 0.0,
@@ -50,6 +51,16 @@ impl Reserve {
         if rate > 0 && (rate >= self.demand || self.previous > self.demand) {
             let rate = rate.clamp(self.demand / 2, self.demand * 3);
             self.demand = ((3 * self.demand + rate) / 4).clamp(MIB / 8, 16 * MIB);
+        }
+    }
+
+    fn stats(&self, buffered: u64, target: u64, through_end: bool) -> BufferStats {
+        BufferStats {
+            buffered,
+            target,
+            through_end,
+            download_bps: self.previous,
+            demand_bps: self.demand,
         }
     }
 
@@ -87,24 +98,36 @@ impl Video {
         Ok(at.saturating_add(self.piece_size - within).min(self.length))
     }
 
-    pub(super) async fn buffer(&self, progress: &watch::Sender<f32>) -> Result<()> {
+    pub(super) async fn buffer(&mut self, progress: &watch::Sender<StreamStatus>) -> Result<()> {
         let mut tail = self.torrent.clone().stream(self.index)?;
         tail.seek(SeekFrom::Start(self.length.saturating_sub(MIB)))
             .await?;
         let mut reader = self.torrent.clone().stream(self.index)?;
-        let mut reserve = Reserve::new(self.length, self.download_rate());
+        let mut reserve = Reserve::new(self.length, self.download_rate(), self.media_rate);
+        if matches!(self.mime, "video/mp4" | "video/quicktime") {
+            let mut prefix = vec![0; self.length.min(4096) as usize];
+            progress.send_replace(StreamStatus::Buffering(reserve.stats(
+                0,
+                reserve.startup(self.length),
+                false,
+            )));
+            timeout(Duration::from_secs(180), reader.read_exact(&mut prefix))
+                .await
+                .context(
+                    "Waiting for the first video pieces timed out. Check peers and try again.",
+                )??;
+            self.media_rate = super::mp4::average_rate(&prefix, self.length);
+            reserve = Reserve::new(self.length, self.download_rate(), self.media_rate);
+        }
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut ready = 0;
-        loop {
+        let report = |reserve: &Reserve, ready| {
             let target = reserve.startup(self.length);
-            if progress
-                .send((ready as f32 / target as f32).min(1.0))
-                .is_err()
-                || ready >= target
-            {
-                return Ok(());
-            }
+            let stats = reserve.stats(ready, target, ready == self.length);
+            progress.send(StreamStatus::Buffering(stats)).is_err() || ready >= target
+        };
+        while !report(&reserve, ready) {
             // Time out a stalled piece, not a slow but progressing download.
             let piece = timeout(
                 Duration::from_secs(180),
@@ -119,23 +142,25 @@ impl Video {
                     }
                     _ = tick.tick() => {
                         reserve.sample(self.download_rate());
-                        let target = reserve.startup(self.length);
-                        if progress.send((ready as f32 / target as f32).min(1.0)).is_err() || ready >= target {
+                        if report(&reserve, ready) {
                             return Ok(());
                         }
                     }
                 }
             }
         }
+        Ok(())
     }
 
-    pub(super) async fn prefetch(&self, cursor: &AtomicU64, end: u64) -> Result<()> {
+    pub(super) async fn prefetch(
+        &self,
+        cursor: &AtomicU64,
+        end: u64,
+        report: &watch::Sender<Option<BufferStats>>,
+    ) -> Result<()> {
         let mut position = cursor.load(Ordering::Relaxed);
-        if end.saturating_sub(position) < READER_WINDOW {
-            return Ok(());
-        }
         let mut frontier = position;
-        let mut reserve = Reserve::new(self.length, self.download_rate());
+        let mut reserve = Reserve::new(self.length, self.download_rate(), self.media_rate);
         let mut sampled = Instant::now();
         let mut warmup = true;
         let mut probe = None;
@@ -146,7 +171,7 @@ impl Video {
             let elapsed = now - sampled;
             // Ignore the initial burst into socket and player caches.
             if elapsed >= Duration::from_secs(8) {
-                if !warmup {
+                if !warmup && self.media_rate.is_none() {
                     reserve.observe_player(current - position, elapsed);
                 }
                 warmup = false;
@@ -157,7 +182,7 @@ impl Video {
             frontier = frontier.max(current);
             let ahead = reserve.ahead();
             let target = current.saturating_add(ahead).min(end + 1);
-            if frontier < target && ahead > READER_WINDOW {
+            if frontier < target {
                 // Advance only through contiguous verified pieces. The extra
                 // reader cannot skip an urgent gap to request later pieces.
                 let reader = match &mut probe {
@@ -172,10 +197,16 @@ impl Video {
                     tokio::task::yield_now().await;
                 }
             }
-            if frontier >= target || ahead == READER_WINDOW {
+            if frontier >= target {
                 probe = None;
             }
-            if frontier > end {
+            // The socket can move while we wait for a piece. Subtract its
+            // current position, never the position from the previous tick.
+            let sent = cursor.load(Ordering::Relaxed);
+            let verified = frontier.min(self.length).saturating_sub(sent);
+            let goal = ahead.min(self.length.saturating_sub(sent));
+            report.send_replace(Some(reserve.stats(verified, goal, frontier >= self.length)));
+            if report.is_closed() {
                 return Ok(());
             }
             sleep_until(next).await;
@@ -190,7 +221,7 @@ mod tests {
     #[test]
     fn slowdown_expands_both_reserves_and_recovery_is_gradual() {
         let length = 3600 * MIB;
-        let mut r = Reserve::new(length, 4 * MIB);
+        let mut r = Reserve::new(length, 4 * MIB, None);
         let baseline = (r.startup(length), r.ahead());
         r.sample(MIB / 2);
         assert!(r.startup(length) > baseline.0);
@@ -208,7 +239,7 @@ mod tests {
 
     #[test]
     fn player_bursts_pauses_and_short_files_are_bounded() {
-        let mut r = Reserve::new(3600 * MIB, 0);
+        let mut r = Reserve::new(3600 * MIB, 0, None);
         let baseline = r.ahead();
         r.observe_player(0, Duration::from_secs(8));
         r.observe_player(MIB, Duration::from_secs(8));

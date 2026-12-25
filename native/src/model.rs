@@ -182,3 +182,30 @@ pub struct SearchResponse {
     pub results: Vec<SearchResult>,
     pub warnings: Vec<String>,
 }
+
+#[derive(Clone, Copy, Debug, Default)]
+pub enum StreamStatus {
+    #[default]
+    Preparing,
+    Buffering(BufferStats),
+    Waiting,
+    Streaming(BufferStats),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct BufferStats {
+    pub buffered: u64,
+    pub target: u64,
+    pub download_bps: u64,
+    pub demand_bps: u64,
+    pub through_end: bool,
+}
+
+impl BufferStats {
+    pub fn fraction(self) -> f32 {
+        (self.buffered as f32 / self.target.max(1) as f32).min(1.0)
+    }
+    pub fn seconds(self) -> u64 {
+        self.buffered / self.demand_bps.max(1)
+    }
+}

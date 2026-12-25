@@ -19,7 +19,7 @@ use tokio::sync::mpsc as channel;
 
 pub enum Command {
     AddMagnet(String),
-    Stream(String, usize, tokio::sync::watch::Sender<f32>),
+    Stream(String, usize, tokio::sync::watch::Sender<StreamStatus>),
     AddFile(PathBuf),
     Pause(String),
     Resume(String),

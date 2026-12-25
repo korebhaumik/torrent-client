@@ -1,5 +1,6 @@
 mod details;
 mod dialogs;
+mod monitor;
 mod playback;
 
 use crate::{
@@ -45,7 +46,8 @@ pub struct TorrentApp {
     adding: bool,
     add_error: Option<String>,
     add_focus: bool,
-    playback: Option<playback::Playback>,
+    playback: Option<(String, Instant)>,
+    monitor: Option<monitor::Monitor>,
     selected: Option<String>,
     result_detail: Option<SearchResult>,
     deleting: Option<Torrent>,
@@ -93,6 +95,7 @@ impl TorrentApp {
             add_error: None,
             add_focus: false,
             playback: None,
+            monitor: None,
             selected: None,
             result_detail: None,
             deleting: None,
@@ -1326,6 +1329,7 @@ impl eframe::App for TorrentApp {
         self.record_history(&snapshot);
         self.sidebar(ctx, &snapshot, p);
         self.header(ctx, &snapshot, p);
+        self.stream_monitor(ctx, &snapshot, p);
         CentralPanel::default()
             .frame(Frame::new().fill(p.bg).inner_margin(Margin {
                 left: 32,
@@ -1350,7 +1354,17 @@ impl eframe::App for TorrentApp {
             && started.elapsed() < Duration::from_secs(if error { 14 } else { 4 })
         {
             Area::new(Id::new("notice"))
-                .anchor(Align2::CENTER_BOTTOM, vec2(116.0, -24.0))
+                .anchor(
+                    Align2::CENTER_BOTTOM,
+                    vec2(
+                        116.0,
+                        if self.monitor.is_some() {
+                            -150.0
+                        } else {
+                            -24.0
+                        },
+                    ),
+                )
                 .order(Order::Tooltip)
                 .show(ctx, |ui| {
                     card(p)
