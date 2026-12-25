@@ -18,6 +18,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// YTS serves its API from a separate host; the site itself is the fallback.
+const YTS_SITE: &str = "https://yts.pw";
+const YTS_MIRRORS: [&str; 2] = ["https://movies-api.accel.li", YTS_SITE];
+/// Pirate Bay categories for standard and HD TV shows.
+const PIRATEBAY_TV: &str = "205,208";
+/// Primary domain and mirrors published by EZTV at <https://eztvstatus.org>.
+const EZTV_MIRRORS: [&str; 3] = ["https://eztvx.to", "https://eztv1.xyz", "https://eztv.wf"];
+
 #[derive(Clone)]
 pub struct SearchClient {
     client: reqwest::Client,
@@ -29,6 +37,8 @@ impl SearchClient {
     pub fn new() -> Result<Self> {
         Ok(Self {
             client: reqwest::Client::builder().timeout(Duration::from_secs(10))
+                // Blocked hosts never answer, so move on to the next mirror quickly.
+                .connect_timeout(Duration::from_secs(3))
                 .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36")
                 .build()?, base:std::env::var("TORRENT_SEARCH_BASE").ok(), cache:Default::default(),
         })
@@ -82,7 +92,7 @@ impl SearchClient {
         let responses = join_all(sources.iter().map(|source| async move {
             let result = tokio::time::timeout(Duration::from_secs(35), async {
                 match *source {
-                    "piratebay" => self.piratebay(query).await,
+                    "piratebay" => self.piratebay(query, "0").await,
                     "fitgirl" => self.fitgirl(query).await,
                     "yts" => self.yts(query).await,
                     "tv" => self.tv(query).await,
@@ -102,6 +112,18 @@ impl SearchClient {
                     .push(format!("{}: {e}", source_name(source))),
             }
         }
+        // "All" already includes Pirate Bay, so only a TV search needs the fallback.
+        if source == "tv"
+            && let Some(warning) = response.warnings.first_mut()
+        {
+            match self.piratebay(query, PIRATEBAY_TV).await {
+                Ok(rows) => {
+                    response.results = rows;
+                    warning.push_str(". Showing Pirate Bay TV results instead");
+                }
+                Err(e) => warning.push_str(&format!(". Pirate Bay TV search also failed: {e}")),
+            }
+        }
         response
             .results
             .sort_by_key(|a| std::cmp::Reverse(a.seeders));
@@ -114,11 +136,11 @@ impl SearchClient {
         }
         response
     }
-    async fn piratebay(&self, q: &str) -> Result<Vec<SearchResult>> {
+    async fn piratebay(&self, q: &str, categories: &str) -> Result<Vec<SearchResult>> {
         let data = self
             .json(
                 self.endpoint("piratebay", "https://apibay.org", "/q.php"),
-                &[("q", q), ("cat", "0")],
+                &[("q", q), ("cat", categories)],
             )
             .await?;
         let items = data
@@ -229,8 +251,8 @@ impl SearchClient {
     }
     async fn yts(&self, q: &str) -> Result<Vec<SearchResult>> {
         let query_tokens = tokens(q);
-        let mut last_error = anyhow::anyhow!("All YTS mirrors failed");
-        for base in ["https://yts.lt", "https://yts.mx"] {
+        let mut last_error = unreachable("YTS");
+        for base in YTS_MIRRORS {
             match self
                 .json(
                     self.endpoint("yts", base, "/api/v2/list_movies.json"),
@@ -243,6 +265,7 @@ impl SearchClient {
                 )
                 .await
             {
+                Err(e) if is_unreachable(&e) => {}
                 Err(e) => last_error = e,
                 Ok(data) => {
                     if data["status"] == "error" {
@@ -258,6 +281,11 @@ impl SearchClient {
                         continue;
                     };
                     for movie in movies {
+                        // The API host has no movie pages, so prefer the link it returns.
+                        let details_url = match movie["url"].as_str() {
+                            Some(url) if !url.is_empty() => url.to_owned(),
+                            _ => format!("{YTS_SITE}/movies/{}", s(&movie["slug"])),
+                        };
                         let Some(torrents) = movie["torrents"].as_array() else {
                             continue;
                         };
@@ -284,7 +312,7 @@ impl SearchClient {
                                 size: n(&t["size_bytes"]),
                                 seeders: n(&t["seeds"]),
                                 leechers: n(&t["peers"]),
-                                details_url: format!("{base}/movies/{}", s(&movie["slug"])),
+                                details_url: details_url.clone(),
                                 category: "Movies".into(),
                                 description: clean_html(&s(&movie["summary"])),
                             });
@@ -317,25 +345,24 @@ impl SearchClient {
             .take(5)
             .collect();
         let responses = join_all(ids.iter().map(|id| async move {
-            let mut last_error = anyhow::anyhow!("All TV mirrors failed");
-            for base in [
-                "https://eztv.it",
-                "https://eztv.ch",
-                "https://eztv.li",
-                "https://eztv.wf",
-                "https://eztv.re",
-            ] {
+            let mut last_error = unreachable("EZTV");
+            for base in EZTV_MIRRORS {
                 let params = [("imdb_id", id.as_str()), ("limit", "50"), ("page", "1")];
                 let request = self.json(self.endpoint("eztv", base, "/api/get-torrents"), &params);
                 match tokio::time::timeout(Duration::from_secs(5), request).await {
-                    Ok(Ok(data)) if data["torrents"].is_array() => {
-                        return Ok(data["torrents"].as_array().unwrap().clone());
+                    Ok(Ok(mut data)) => {
+                        if let Value::Array(torrents) = data["torrents"].take() {
+                            return Ok(torrents);
+                        }
+                        // EZTV omits the list for shows it has no torrents for.
+                        if n(&data["torrents_count"]) == 0 && !data["torrents_count"].is_null() {
+                            return Ok(vec![]);
+                        }
+                        last_error = anyhow::anyhow!("EZTV returned an unexpected response");
                     }
-                    Ok(Err(e)) => last_error = e,
-                    _ => {
-                        last_error =
-                            anyhow::anyhow!("TV mirror unavailable or returned an invalid response")
-                    }
+                    Ok(Err(e)) if !is_unreachable(&e) => last_error = e,
+                    // Timed out or could not connect: keep any more specific error.
+                    _ => {}
                 }
                 if self.base.is_some() {
                     break;
@@ -389,6 +416,19 @@ impl SearchClient {
         }
         Ok(results)
     }
+}
+
+fn is_unreachable(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<reqwest::Error>()
+        .is_some_and(|e| e.is_connect() || e.is_timeout())
+}
+
+fn unreachable(provider: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "Could not connect to any {provider} server. They may be down, or your internet \
+         provider or DNS may be blocking them"
+    )
 }
 
 pub fn source_name(source: &str) -> &str {
@@ -472,4 +512,143 @@ async fn scrape_tracker(endpoint: &str, hashes: &[String]) -> Result<HashMap<Str
             )
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    const HASH: &str = "abcdef0123456789abcdef0123456789abcdef01";
+
+    fn client(base: String) -> SearchClient {
+        SearchClient {
+            client: reqwest::Client::builder()
+                .timeout(Duration::from_secs(5))
+                .no_proxy()
+                .build()
+                .expect("test client"),
+            base: Some(base),
+            cache: Default::default(),
+        }
+    }
+
+    /// Serve each path prefix with a fixed JSON body on a local port.
+    async fn serve(routes: Vec<(&'static str, String)>) -> SearchClient {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("local port");
+        let address = listener.local_addr().expect("local address");
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = vec![];
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    if stream.read_exact(&mut byte).await.is_err() {
+                        break;
+                    }
+                    request.push(byte[0]);
+                }
+                let request = String::from_utf8_lossy(&request).into_owned();
+                let body = routes
+                    .iter()
+                    .find(|(path, _)| request.starts_with(&format!("GET {path}")))
+                    .map_or("", |(_, body)| body);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+        client(format!("http://{address}"))
+    }
+
+    #[tokio::test]
+    async fn yts_details_link_to_the_site_not_the_api_host() {
+        let torrents = format!(r#"[{{"hash":"{HASH}","quality":"720p","type":"web"}}]"#);
+        let body = format!(
+            r#"{{"status":"ok","data":{{"movies":[
+            {{"title":"Ubuntu One","slug":"one","url":"https://site.example/movies/one","torrents":{torrents}}},
+            {{"title":"Ubuntu Two","slug":"two","torrents":{torrents}}}]}}}}"#
+        );
+        let response = serve(vec![("/yts/", body)])
+            .await
+            .search("Ubuntu", "yts")
+            .await;
+        assert!(response.warnings.is_empty(), "{:?}", response.warnings);
+        let urls: Vec<_> = response.results.iter().map(|r| &r.details_url).collect();
+        assert_eq!(
+            urls,
+            [
+                "https://site.example/movies/one",
+                "https://yts.pw/movies/two"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn tv_show_without_torrents_is_empty_but_other_shapes_fail() {
+        let shows = r#"[{"show":{"externals":{"imdb":"tt0000001"}}}]"#;
+        for (body, warnings) in [
+            (r#"{"imdb_id":"0000001","torrents_count":0}"#, 0),
+            (r#"{"torrents_count":3}"#, 1),
+            (r#"{"error":"changed"}"#, 1),
+        ] {
+            let response = serve(vec![("/tvmaze/", shows.into()), ("/eztv/", body.into())])
+                .await
+                .search("Ubuntu", "tv")
+                .await;
+            assert!(response.results.is_empty());
+            assert_eq!(response.warnings.len(), warnings, "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn unreachable_provider_suggests_a_network_block() {
+        // Bind then drop, so nothing listens on the port.
+        let address = TcpListener::bind("127.0.0.1:0")
+            .await
+            .and_then(|l| l.local_addr())
+            .expect("local port");
+        let response = client(format!("http://{address}"))
+            .search("Ubuntu", "yts")
+            .await;
+        assert_eq!(response.warnings.len(), 1);
+        assert!(
+            response.warnings[0].contains("Could not connect to any YTS server"),
+            "{:?}",
+            response.warnings
+        );
+    }
+
+    #[tokio::test]
+    async fn tv_falls_back_to_pirate_bay_tv_categories_only_when_eztv_fails() {
+        let shows = r#"[{"show":{"externals":{"imdb":"tt0000001"}}}]"#;
+        let rows = format!(
+            r#"[{{"id":"42","name":"Ubuntu S01","info_hash":"{HASH}","category":"205","seeders":"5"}}]"#
+        );
+        let routes = |eztv: &str| {
+            vec![
+                ("/tvmaze/", shows.to_owned()),
+                ("/eztv/", eztv.to_owned()),
+                ("/piratebay/q.php?q=Ubuntu&cat=205%2C208", rows.clone()),
+                ("/piratebay/q.php?q=Ubuntu&cat=0", "[]".to_owned()),
+                ("/yts/", r#"{"data":{"movie_count":0}}"#.to_owned()),
+            ]
+        };
+
+        let broken = serve(routes("not json")).await;
+        let response = broken.search("Ubuntu", "tv").await;
+        assert_eq!(response.results.len(), 1);
+        assert_eq!(response.results[0].source, "piratebay");
+        assert_eq!(response.warnings.len(), 1);
+        assert!(response.warnings[0].contains("Showing Pirate Bay TV results instead"));
+        assert!(broken.search("Ubuntu", "all").await.results.is_empty());
+
+        let working = serve(routes(r#"{"torrents_count":0}"#)).await;
+        let response = working.search("Ubuntu", "tv").await;
+        assert!(response.results.is_empty() && response.warnings.is_empty());
+    }
 }

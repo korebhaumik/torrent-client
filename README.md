@@ -6,7 +6,8 @@ A standalone macOS and Windows torrent client built with Rust, egui, and librqbi
 
 - Add magnet links, infohashes, or `.torrent` files, including drag and drop.
 - Download, seed, pause, resume, and manage files with session recovery.
-- Search Pirate Bay, YTS, TV shows, and FitGirl.
+- Search Pirate Bay, YTS, TV shows, and FitGirl. TV searches use EZTV, or Pirate Bay's
+  TV categories when EZTV is unavailable.
 - View transfer statistics, filter your library, and switch between dark and light themes.
 
 ## Watch while downloading
