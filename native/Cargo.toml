@@ -26,6 +26,8 @@ rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+# Outlined headings. Already compiled as part of egui's text rendering.
+ttf-parser = "0.25"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 

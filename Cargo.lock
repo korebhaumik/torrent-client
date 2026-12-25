@@ -4622,6 +4622,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing-subscriber",
+ "ttf-parser",
  "url",
  "windows",
  "windows-core 0.61.2",

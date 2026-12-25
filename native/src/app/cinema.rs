@@ -115,16 +115,19 @@ impl Screen {
         }
         if bars {
             TopBottomPanel::top("video-title")
+                .show_separator_line(false)
                 .frame(
                     Frame::new()
-                        .fill(p.panel)
-                        .inner_margin(Margin::symmetric(20, 10)),
+                        .fill(p.bg)
+                        .inner_margin(Margin::symmetric(20, 12)),
                 )
                 .show(ctx, |ui| {
+                    edge_rule(ui, ui.max_rect().bottom() + 11.0, p);
                     ui.horizontal(|ui| {
-                        hide |= ghost(ui, "Library", Some(Glyph::Library), p)
+                        hide |= compact(ui, "Library", Some(Glyph::Library), p)
                             .on_hover_text("Return to the library and keep playing")
                             .clicked();
+                        status_pill(ui, "On air", ALARM, p);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             close = icon_button(
                                 ui,
@@ -133,7 +136,7 @@ impl Screen {
                                 p,
                             )
                             .clicked();
-                            toggle_full |= ghost(
+                            toggle_full |= compact(
                                 ui,
                                 if full {
                                     "Exit fullscreen"
@@ -151,7 +154,7 @@ impl Screen {
                                     .file_name()
                                     .and_then(|s| s.to_str())
                                     .unwrap_or(&file.name);
-                                ui.add(Label::new(display(title, 16.0).color(p.text)).truncate())
+                                ui.add(Label::new(display(title, 17.0).color(p.text)).truncate())
                                     .on_hover_text(&file.name);
                             });
                         });
@@ -182,12 +185,14 @@ impl Screen {
                 let mut actions = Actions::from_keys(ctx);
                 if bars {
                     TopBottomPanel::bottom("transport")
+                        .show_separator_line(false)
                         .frame(
                             Frame::new()
-                                .fill(p.panel)
-                                .inner_margin(Margin::symmetric(24, 12)),
+                                .fill(p.bg)
+                                .inner_margin(Margin::symmetric(20, 14)),
                         )
                         .show(ctx, |ui| {
+                            edge_rule(ui, ui.max_rect().top() - 13.0, p);
                             #[cfg(target_os = "macos")]
                             if let Some(notice) = player.notice() {
                                 muted(ui, notice, p);
@@ -240,16 +245,18 @@ impl Screen {
         }
         if let Some(error) = &self.error {
             let mut external = false;
-            CentralPanel::default().frame(Frame::new().fill(p.bg).inner_margin(32)).show(ctx,|ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(48.0);
-                    ui.label(display("Cannot play this video",22.0).color(p.text));
-                    ui.label(error);
-                    muted(ui,"Check the file format and available peers. The download will continue.",p);
-                    ui.add_space(12.0);
-                    external=secondary(ui,"Try an external player",Some(Glyph::External),p).clicked();
+            CentralPanel::default()
+                .frame(Frame::new().fill(p.bg).inner_margin(32))
+                .show(ctx, |ui| {
+                    ui.add_space(24.0);
+                    let body = format!(
+                        "{error}\nCheck the file format and available peers. The download will continue."
+                    );
+                    test_card(ui, "Cannot play this video", &body, true, p, |ui| {
+                        external = primary(ui, "Try an external player", Some(Glyph::External))
+                            .clicked();
+                    });
                 });
-            });
             if external && let Some(url) = self.url.clone() {
                 let result = crate::platform::video_player()
                     .and_then(|player| crate::platform::launch_video(player, &url));
@@ -338,6 +345,15 @@ impl Actions {
     }
 }
 
+/// A 2px rule across the whole window at `y`, closing off a bar.
+fn edge_rule(ui: &Ui, y: f32, p: Palette) {
+    ui.painter().with_clip_rect(ui.ctx().content_rect()).hline(
+        ui.ctx().content_rect().x_range(),
+        y,
+        Stroke::new(2.0_f32, p.line),
+    );
+}
+
 fn finished(t: &Timeline) -> bool {
     t.duration > 0.0 && t.position >= t.duration - 0.1 && t.paused
 }
@@ -366,16 +382,16 @@ fn playback_status(ui: &mut Ui, t: &Timeline, file: &TorrentFile, state: StreamS
         status_pill(
             ui,
             &format!("{} s buffered", t.ahead().floor() as u64),
-            GREEN,
+            ACID,
             p,
         )
-        .on_hover_text("Green marks the video loaded by the player. Blue shows playback progress.");
+        .on_hover_text("Green marks the video loaded by the player. Red shows playback progress.");
         if t.waiting && !t.paused {
             muted(ui, "Buffering…", p);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if file.completed == file.size {
-                status_pill(ui, "Available offline", GREEN, p);
+                status_pill(ui, "Available offline", ACID, p);
             } else if let StreamStatus::Streaming(stats) = state {
                 let stats = playback_stats(stats, t, file.size);
                 let (label, tone) = monitor::speed_status(stats);
@@ -422,13 +438,13 @@ fn controls(
         actions.toggle |= action(ui, label, Some(icon), ButtonKind::Primary, p)
             .on_hover_text("Space")
             .clicked();
-        if ghost(ui, "−10 s", None, p)
+        if compact(ui, "−10 s", None, p)
             .on_hover_text("Seek back 10 seconds · Left arrow")
             .clicked()
         {
             actions.shift = -10.0;
         }
-        if ghost(ui, "+10 s", None, p)
+        if compact(ui, "+10 s", None, p)
             .on_hover_text("Seek forward 10 seconds · Right arrow")
             .clicked()
         {
@@ -440,7 +456,7 @@ fn controls(
                 clock(drag.unwrap_or(t.position)),
                 clock(t.duration)
             ))
-            .monospace()
+            .font(mono_bold(13.0))
             .color(p.text),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -452,7 +468,7 @@ fn controls(
                         .text("Volume"),
                 )
                 .changed();
-            actions.mute |= ghost(ui, if muted_audio { "Unmute" } else { "Mute" }, None, p)
+            actions.mute |= compact(ui, if muted_audio { "Unmute" } else { "Mute" }, None, p)
                 .on_hover_text("M")
                 .clicked();
         });
@@ -484,7 +500,7 @@ fn seek_bar(ui: &mut Ui, t: &Timeline, drag: &mut Option<f64>, p: Palette) -> Op
         )
     });
     let rect = response.rect;
-    let rail = rect.shrink2(vec2(rect.height() / 2.5, (rect.height() - 6.0) / 2.0));
+    let rail = rect.shrink2(vec2(rect.height() / 2.5, (rect.height() - 8.0) / 2.0));
     let x = |seconds: f64| {
         lerp(
             rail.x_range(),
@@ -495,30 +511,33 @@ fn seek_bar(ui: &mut Ui, t: &Timeline, drag: &mut Option<f64>, p: Palette) -> Op
         if end > start {
             ui.painter().rect_filled(
                 Rect::from_x_y_ranges(x(start)..=x(end), rail.y_range()),
-                3,
+                0,
                 color,
             );
         }
     };
-    ui.painter().rect_filled(rail, 3, p.border);
+    ui.painter().rect_filled(rail, 0, p.rule);
     for &(start, end) in &t.ranges {
-        paint(start, end, GREEN);
+        paint(start, end, ACID);
     }
-    paint(0.0, value, BLUE);
-    let center = pos2(x(value), rail.center().y);
-    ui.painter().circle_filled(
-        center,
-        if response.hovered() || response.dragged() {
-            8.0
-        } else {
-            6.5
-        },
-        BLUE,
+    paint(0.0, value, ALARM);
+    // A square needle marks the playhead.
+    let lift = if response.hovered() || response.dragged() {
+        9.0
+    } else {
+        7.0
+    };
+    let at = pos2(x(value), rail.center().y);
+    ui.painter().rect(
+        Rect::from_center_size(at, vec2(8.0, lift * 2.0)),
+        0,
+        p.line,
+        Stroke::new(2.0_f32, p.bg),
+        StrokeKind::Outside,
     );
-    ui.painter().circle_filled(center, 3.5, Color32::WHITE);
     if response.has_focus() {
         ui.painter()
-            .rect_stroke(rect, 5, Stroke::new(1.0_f32, BLUE), StrokeKind::Inside);
+            .rect_stroke(rect, 0, Stroke::new(2.0_f32, p.focus), StrokeKind::Inside);
     }
     if let Some(pos) = response.hover_pos() {
         let hover = remap_clamp(pos.x, rail.x_range(), 0.0..=1.0);

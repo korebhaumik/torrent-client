@@ -62,7 +62,7 @@ fn run() -> anyhow::Result<()> {
     let persistence_path =
         std::env::var_os("TORRENT_DATA_DIR").map(|_| paths.data.join("egui.ron"));
     let viewport = eframe::egui::ViewportBuilder::default()
-        .with_title("Torrent")
+        .with_title("Pirate Signal · Torrent")
         .with_icon(eframe::icon_data::from_png_bytes(include_bytes!(
             "../assets/logo-preview.png"
         ))?)

@@ -7,6 +7,44 @@ pub(crate) const REVEAL_LABEL: &str = "Show in Explorer";
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(crate) const REVEAL_LABEL: &str = "Show in folder";
 
+/// Whether the system asks apps to avoid decorative movement. Read once, so a
+/// change to the setting applies the next time the app opens.
+pub(crate) fn reduce_motion() -> bool {
+    static REDUCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REDUCE.get_or_init(|| {
+        #[cfg(target_os = "macos")]
+        {
+            use objc2::{class, msg_send, runtime::AnyObject};
+            // SAFETY: NSWorkspace belongs to AppKit, which the window toolkit has
+            // loaded. Both selectors take no arguments and return the types named.
+            unsafe {
+                let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+                !workspace.is_null() && msg_send![workspace, accessibilityDisplayShouldReduceMotion]
+            }
+        }
+        #[cfg(windows)]
+        {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+                SystemParametersInfoW,
+            };
+            let mut animate = windows_core::BOOL(1);
+            // SAFETY: this action writes one BOOL to the pointer it receives.
+            let read = unsafe {
+                SystemParametersInfoW(
+                    SPI_GETCLIENTAREAANIMATION,
+                    0,
+                    Some((&raw mut animate).cast()),
+                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+                )
+            };
+            read.is_ok() && !animate.as_bool()
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        false
+    })
+}
+
 pub(crate) fn reveal_file(path: &Path) -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     std::process::Command::new("/usr/bin/open")

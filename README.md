@@ -1,6 +1,7 @@
 # Torrent Desktop
 
 A standalone macOS and Windows torrent client built with Rust, egui, and librqbit. No browser or Node.js runtime required.
+It is part of the Pirate Signal suite and shares its look.
 
 ## Features
 
@@ -35,7 +36,7 @@ Windows uses Media Foundation, where MKV and other formats depend on the codecs
 installed on the PC. If a file cannot be decoded, you can opt to open the same
 stream in an installed external player.
 
-**Blue** on the seek bar shows elapsed video. **Green** marks time ranges
+**Red** on the seek bar shows elapsed video. **Green** marks time ranges
 loaded by the player, including separate ranges after a seek. The buffered
 seconds count stops at the first gap ahead of the playhead. Click or drag
 to seek. Press **Space** to pause or resume, **← / →** to jump 10 seconds,

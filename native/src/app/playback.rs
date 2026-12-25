@@ -18,7 +18,7 @@ impl TorrentApp {
         if matches!(result.category.as_str(), "Audio" | "Applications" | "Games") {
             return;
         }
-        if ghost(ui, "Stream", None, p)
+        if compact(ui, "Stream", Some(Glyph::Play), p)
             .on_hover_text("Download and play a video in Torrent Desktop")
             .clicked()
         {
@@ -53,6 +53,7 @@ impl TorrentApp {
         let mut close = false;
         let mut selected = None;
         let modal = Modal::new(Id::new("play-video"))
+            .backdrop_color(veil(p))
             .frame(modal_frame(p))
             .show(ctx, |ui| {
                 ui.set_width(490.0_f32.min(ctx.content_rect().width() - 80.0));
@@ -61,22 +62,22 @@ impl TorrentApp {
                     "Stream video",
                     "Closing this dialog keeps the download running.",
                     Glyph::Play,
-                    BLUE,
+                    ACID,
                     p,
                     true,
                 );
                 ui.add_space(12.0);
                 let Some(t) = snapshot.torrents.iter().find(|t| &t.hash == hash) else {
                     close |= since.elapsed() > Duration::from_secs(5);
-                    muted(ui, "Adding torrent…", p);
+                    tuning(ui, "Adding torrent…", p);
                     return;
                 };
                 if let Some(error) = &t.error {
-                    ui.colored_label(p.ink(RED), error);
+                    alert(ui, error, Glyph::Warning, ALARM, p);
                 } else if t.paused {
                     muted(ui, "Resume this torrent to stream video.", p);
                 } else if t.files.is_empty() || t.checking {
-                    muted(
+                    tuning(
                         ui,
                         if t.checking {
                             "Checking downloaded pieces…"
@@ -95,29 +96,54 @@ impl TorrentApp {
                         selected = Some((hash.clone(), first));
                         return;
                     }
-                    eyebrow(ui, "Choose a video", p);
+                    section(ui, "Choose a video", 16.0, p);
+                    ui.add_space(6.0);
                     ScrollArea::vertical()
                         .max_height(ctx.content_rect().height() * 0.55)
                         .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
                             for (i, f) in t.files.iter().enumerate().filter(|(_, f)| f.is_video()) {
-                                inset(p).show(ui, |ui| {
+                                card(p).show(ui, |ui| {
                                     ui.set_width(ui.available_width());
-                                    ui.add(Label::new(RichText::new(&f.name).color(p.text)).wrap());
-                                    ui.horizontal(|ui| {
-                                        if secondary(ui, "Play", Some(Glyph::Play), p).clicked() {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if compact(ui, "Play", Some(Glyph::Play), p).clicked() {
                                             selected = Some((hash.clone(), i));
                                         }
-                                        muted(ui, bytes(f.size as f64), p);
+                                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                                            ui.spacing_mut().item_spacing.y = 4.0;
+                                            ui.add(
+                                                Label::new(
+                                                    RichText::new(&f.name)
+                                                        .font(bold(14.0))
+                                                        .color(p.text),
+                                                )
+                                                .wrap(),
+                                            );
+                                            small(ui, bytes(f.size as f64), p);
+                                        });
                                     });
                                 });
                             }
                         });
                 }
             });
+        crt_on(ctx, "play-video", modal.response.rect, p);
         if close || modal.should_close() {
             self.playback = None;
         } else if let Some((hash, index)) = selected {
             self.play_file(&hash, index);
         }
     }
+}
+
+/// Snow stands in for the picture until peers answer.
+fn tuning(ui: &mut Ui, text: &str, p: Palette) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
+    ui.painter().rect_filled(r, 0, p.panel2);
+    snow(ui.painter(), r, 0.6, p);
+    scanlines(ui.painter(), r);
+    ui.painter()
+        .rect_stroke(r, 0, Stroke::new(2.0_f32, p.rule), StrokeKind::Inside);
+    ui.add_space(4.0);
+    muted(ui, text, p);
 }
