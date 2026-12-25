@@ -1,3 +1,4 @@
+use super::matching::Query;
 use crate::model::SearchResult;
 use regex::Regex;
 use serde_json::Value;
@@ -53,17 +54,6 @@ pub(super) fn n(v: &Value) -> u64 {
 pub(super) fn valid_hash(h: &str) -> bool {
     h.len() == 40 && h.chars().all(|c| c.is_ascii_hexdigit())
 }
-pub fn tokens(q: &str) -> Vec<String> {
-    q.to_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|s| s.len() >= 2 && !["the", "and", "for"].contains(s))
-        .map(str::to_owned)
-        .collect()
-}
-pub(super) fn relevant(name: &str, tokens: &[String]) -> bool {
-    let name = name.to_lowercase();
-    tokens.iter().any(|t| name.contains(t))
-}
 pub fn clean_html(html: &str) -> String {
     let no_code = HTML_CODE.replace_all(html, "");
     let breaks = HTML_BREAKS.replace_all(&no_code, "\n");
@@ -97,10 +87,10 @@ pub(super) fn fitgirl_row(
     title: &str,
     content: &str,
     link: &str,
-    tokens: &[String],
+    query: &Query,
 ) -> Option<SearchResult> {
     let title = clean_html(title);
-    if !relevant(&title, tokens) {
+    if !query.touches(&title) {
         return None;
     }
     let decoded = html_escape::decode_html_entities(content);
@@ -126,7 +116,7 @@ pub(super) fn fitgirl_row(
     })
 }
 
-pub(super) fn fitgirl_rss(rss: &str, tokens: &[String]) -> Vec<SearchResult> {
+pub(super) fn fitgirl_rss(rss: &str, query: &Query) -> Vec<SearchResult> {
     RSS_ITEMS
         .captures_iter(rss)
         .filter_map(|item| {
@@ -145,7 +135,7 @@ pub(super) fn fitgirl_rss(rss: &str, tokens: &[String]) -> Vec<SearchResult> {
                 &field(&RSS_TITLE),
                 &field(&RSS_CONTENT),
                 &field(&RSS_LINK),
-                tokens,
+                query,
             )
         })
         .collect()
@@ -167,7 +157,7 @@ mod tests {
             <item><title>Ubuntu with missing magnet</title></item>
             </channel></rss>"#
         );
-        let rows = fitgirl_rss(&rss, &tokens("Ubuntu"));
+        let rows = fitgirl_rss(&rss, &Query::new("Ubuntu"));
         assert_eq!(rows.len(), 1);
         let row = &rows[0];
         assert_eq!(row.name, "Ubuntu & Linux");
@@ -188,6 +178,6 @@ mod tests {
         for (text, expected) in [(" 2 KiB ", 2048), ("3 mb", 3_145_728), ("bad", 0)] {
             assert_eq!(size_bytes(text), expected);
         }
-        assert!(fitgirl_rss("<rss><channel/></rss>", &tokens("Ubuntu")).is_empty());
+        assert!(fitgirl_rss("<rss><channel/></rss>", &Query::new("Ubuntu")).is_empty());
     }
 }

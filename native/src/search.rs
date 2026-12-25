@@ -1,9 +1,12 @@
 mod cache;
+mod matching;
 mod parsing;
 
 use cache::SearchCache;
-pub use parsing::{clean_html, size_bytes, tokens};
-use parsing::{fitgirl_row, fitgirl_rss, n, relevant, s, valid_hash};
+use matching::Query;
+pub use matching::tokens;
+pub use parsing::{clean_html, size_bytes};
+use parsing::{fitgirl_row, fitgirl_rss, n, s, valid_hash};
 
 use crate::model::{SearchResponse, SearchResult, magnet};
 use anyhow::{Context, Result, bail};
@@ -124,9 +127,7 @@ impl SearchClient {
                 Err(e) => warning.push_str(&format!(". Pirate Bay TV search also failed: {e}")),
             }
         }
-        response
-            .results
-            .sort_by_key(|a| std::cmp::Reverse(a.seeders));
+        response.results = Query::new(query).rank(response.results);
         if response.warnings.is_empty() {
             self.cache.lock().unwrap_or_else(|e| e.into_inner()).insert(
                 key,
@@ -137,6 +138,10 @@ impl SearchClient {
         response
     }
     async fn piratebay(&self, q: &str, categories: &str) -> Result<Vec<SearchResult>> {
+        let variants = Query::new(q).variants();
+        merge(join_all(variants.iter().map(|q| self.piratebay_query(q, categories))).await)
+    }
+    async fn piratebay_query(&self, q: &str, categories: &str) -> Result<Vec<SearchResult>> {
         let data = self
             .json(
                 self.endpoint("piratebay", "https://apibay.org", "/q.php"),
@@ -148,7 +153,7 @@ impl SearchClient {
             .context("Pirate Bay returned an unexpected response")?;
         let mut results = vec![];
         for item in items {
-            let name = s(&item["name"]);
+            let name = clean_html(&s(&item["name"]));
             let hash = s(&item["info_hash"]).to_lowercase();
             if s(&item["id"]) == "0" || name == "No results returned" || !valid_hash(&hash) {
                 continue;
@@ -180,64 +185,33 @@ impl SearchClient {
         Ok(results)
     }
     async fn fitgirl(&self, q: &str) -> Result<Vec<SearchResult>> {
-        let tokens = tokens(q);
-        if tokens.is_empty() {
+        let query = Query::new(q);
+        if query.is_empty() {
             return Ok(vec![]);
         }
-        let url = self.endpoint(
-            "fitgirl",
-            "https://fitgirl-repacks.site",
-            "/wp-json/wp/v2/posts",
-        );
-        let mut results = vec![];
-        let mut rest_error = None;
-        match self
-            .json(
-                url,
-                &[
-                    ("search", q),
-                    ("per_page", "50"),
-                    ("_fields", "id,link,title,content,modified"),
-                ],
-            )
-            .await
-        {
-            Ok(data) => {
-                if let Some(items) = data.as_array() {
-                    for post in items {
-                        if let Some(row) = fitgirl_row(
-                            &s(&post["title"]["rendered"]),
-                            &s(&post["content"]["rendered"]),
-                            &s(&post["link"]),
-                            &tokens,
-                        ) {
-                            results.push(row);
-                        }
-                    }
-                } else {
-                    rest_error = Some("Unexpected REST response".to_owned());
-                }
-            }
-            Err(e) => rest_error = Some(e.to_string()),
+        // Posts mention many other games, so search titles before whole posts.
+        let variants = query.title_variants();
+        let titles = join_all(variants.iter().map(|q| self.fitgirl_posts(q, &query, true)));
+        let mut posts = merge(titles.await);
+        if posts.as_ref().is_ok_and(Vec::is_empty) {
+            posts = self.fitgirl_posts(&variants[0], &query, false).await;
         }
-        if results.is_empty() {
-            let rss = self
-                .text(
-                    self.endpoint("fitgirl", "https://fitgirl-repacks.site", "/feed/"),
-                    &[("s", q)],
-                )
-                .await
-                .with_context(|| {
-                    format!(
-                        "REST and RSS unavailable ({})",
-                        rest_error.unwrap_or_default()
+        let mut results = match posts {
+            Ok(results) => results,
+            Err(rest_error) => {
+                let rss = self
+                    .text(
+                        self.endpoint("fitgirl", "https://fitgirl-repacks.site", "/feed/"),
+                        &[("s", q)],
                     )
-                })?;
-            if !rss.contains("<rss") && !rss.contains("<feed") {
-                bail!("FitGirl returned an invalid RSS response");
+                    .await
+                    .with_context(|| format!("REST and RSS unavailable ({rest_error})"))?;
+                if !rss.contains("<rss") && !rss.contains("<feed") {
+                    bail!("FitGirl returned an invalid RSS response");
+                }
+                fitgirl_rss(&rss, &query)
             }
-            results.extend(fitgirl_rss(&rss, &tokens));
-        }
+        };
         if self.base.is_none() {
             let swarm = scrape(&results.iter().map(|r| r.hash.clone()).collect::<Vec<_>>()).await;
             for r in &mut results {
@@ -249,8 +223,45 @@ impl SearchClient {
         }
         Ok(results)
     }
+    async fn fitgirl_posts(
+        &self,
+        q: &str,
+        query: &Query,
+        titles_only: bool,
+    ) -> Result<Vec<SearchResult>> {
+        let mut params = vec![
+            ("search", q),
+            ("orderby", "relevance"),
+            ("per_page", "50"),
+            ("_fields", "id,link,title,content,modified"),
+        ];
+        if titles_only {
+            params.push(("search_columns[]", "post_title"));
+        }
+        let url = self.endpoint(
+            "fitgirl",
+            "https://fitgirl-repacks.site",
+            "/wp-json/wp/v2/posts",
+        );
+        let data = self.json(url, &params).await?;
+        let posts = data.as_array().context("Unexpected REST response")?;
+        Ok(posts
+            .iter()
+            .filter_map(|post| {
+                fitgirl_row(
+                    &s(&post["title"]["rendered"]),
+                    &s(&post["content"]["rendered"]),
+                    &s(&post["link"]),
+                    query,
+                )
+            })
+            .collect())
+    }
     async fn yts(&self, q: &str) -> Result<Vec<SearchResult>> {
-        let query_tokens = tokens(q);
+        let variants = Query::new(q).title_variants();
+        merge(join_all(variants.iter().map(|q| self.yts_query(q))).await)
+    }
+    async fn yts_query(&self, q: &str) -> Result<Vec<SearchResult>> {
         let mut last_error = unreachable("YTS");
         for base in YTS_MIRRORS {
             match self
@@ -260,7 +271,7 @@ impl SearchClient {
                         ("query_term", q),
                         ("sort_by", "like_count"),
                         ("order_by", "desc"),
-                        ("limit", "20"),
+                        ("limit", "50"),
                     ],
                 )
                 .await
@@ -301,9 +312,6 @@ impl SearchClient {
                                 s(&t["quality"]),
                                 s(&t["type"])
                             );
-                            if !relevant(&name, &query_tokens) {
-                                continue;
-                            }
                             results.push(SearchResult {
                                 source: "yts".into(),
                                 magnet: magnet(&hash, &name),
@@ -328,10 +336,12 @@ impl SearchClient {
         Err(last_error)
     }
     async fn tv(&self, q: &str) -> Result<Vec<SearchResult>> {
+        let query = Query::new(q);
+        let name = query.name();
         let shows = self
             .json(
                 self.endpoint("tvmaze", "https://api.tvmaze.com", "/search/shows"),
-                &[("q", q)],
+                &[("q", &name)],
             )
             .await?;
         let shows = shows
@@ -371,7 +381,6 @@ impl SearchClient {
             Err(last_error)
         }))
         .await;
-        let query_tokens = tokens(q);
         let mut results = vec![];
         let mut seen = HashSet::new();
         let mut failure = None;
@@ -382,9 +391,7 @@ impl SearchClient {
                     for t in items {
                         let hash = s(&t["hash"]).to_lowercase();
                         let name = s(&t["filename"]);
-                        if !valid_hash(&hash)
-                            || !seen.insert(hash.clone())
-                            || !relevant(&name, &query_tokens)
+                        if !valid_hash(&hash) || !seen.insert(hash.clone()) || !query.touches(&name)
                         {
                             continue;
                         }
@@ -416,6 +423,21 @@ impl SearchClient {
         }
         Ok(results)
     }
+}
+
+/// Combine the answers to several wordings of one query. The first is what the user
+/// typed, so its failure counts; the others only add results.
+fn merge(responses: Vec<Result<Vec<SearchResult>>>) -> Result<Vec<SearchResult>> {
+    let mut seen = HashSet::new();
+    let mut results = vec![];
+    for (i, response) in responses.into_iter().enumerate() {
+        match response {
+            Ok(rows) => results.extend(rows.into_iter().filter(|r| seen.insert(r.hash.clone()))),
+            Err(e) if i == 0 => return Err(e),
+            Err(_) => {}
+        }
+    }
+    Ok(results)
 }
 
 fn is_unreachable(error: &anyhow::Error) -> bool {
@@ -567,11 +589,12 @@ mod tests {
 
     #[tokio::test]
     async fn yts_details_link_to_the_site_not_the_api_host() {
-        let torrents = format!(r#"[{{"hash":"{HASH}","quality":"720p","type":"web"}}]"#);
+        let torrents = |hash: &str| format!(r#"[{{"hash":"{hash}","quality":"720p"}}]"#);
+        let (one, two) = (torrents(HASH), torrents(&"b".repeat(40)));
         let body = format!(
             r#"{{"status":"ok","data":{{"movies":[
-            {{"title":"Ubuntu One","slug":"one","url":"https://site.example/movies/one","torrents":{torrents}}},
-            {{"title":"Ubuntu Two","slug":"two","torrents":{torrents}}}]}}}}"#
+            {{"title":"Ubuntu One","slug":"one","url":"https://site.example/movies/one","torrents":{one}}},
+            {{"title":"Ubuntu Two","slug":"two","torrents":{two}}}]}}}}"#
         );
         let response = serve(vec![("/yts/", body)])
             .await
@@ -650,5 +673,47 @@ mod tests {
         let working = serve(routes(r#"{"torrents_count":0}"#)).await;
         let response = working.search("Ubuntu", "tv").await;
         assert!(response.results.is_empty() && response.warnings.is_empty());
+    }
+
+    #[tokio::test]
+    async fn extra_wordings_add_results_and_the_typed_one_reports_failures() {
+        let row = |hash: &str, name: &str| {
+            format!(r#"{{"id":"1","name":"{name}","info_hash":"{hash}","seeders":"1"}}"#)
+        };
+        let (one, two) = (row(HASH, "Rocky 2"), row(&"b".repeat(40), "Rocky II"));
+        let typed = "/piratebay/q.php?q=rocky+2&";
+        let roman = "/piratebay/q.php?q=rocky+ii&";
+        let client = serve(vec![
+            (typed, format!("[{one}]")),
+            (roman, format!("[{one},{two}]")),
+        ])
+        .await;
+        let response = client.search("rocky 2", "piratebay").await;
+        assert_eq!(response.results.len(), 2);
+        assert!(response.warnings.is_empty());
+
+        let client = serve(vec![(typed, "broken".into()), (roman, format!("[{two}]"))]).await;
+        let response = client.search("rocky 2", "piratebay").await;
+        assert_eq!(response.warnings.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn fitgirl_searches_whole_posts_only_when_titles_find_nothing() {
+        let post = |name: &str| {
+            format!(
+                r#"[{{"title":{{"rendered":"{name}"}},"content":{{"rendered":"magnet:?xt=urn:btih:{HASH}"}}}}]"#
+            )
+        };
+        let posts = "/fitgirl/wp-json/wp/v2/posts?search=ubuntu&orderby=relevance&per_page=50&_fields=id%2Clink%2Ctitle%2Ccontent%2Cmodified";
+        let titles: &'static str = Box::leak(format!("{posts}&search_columns").into_boxed_str());
+        for (found, expected) in [
+            (post("Ubuntu One"), "Ubuntu One"),
+            ("[]".into(), "Ubuntu Two"),
+        ] {
+            let client = serve(vec![(titles, found), (posts, post("Ubuntu Two"))]).await;
+            let response = client.search("ubuntu", "fitgirl").await;
+            assert!(response.warnings.is_empty(), "{:?}", response.warnings);
+            assert_eq!(response.results[0].name, expected);
+        }
     }
 }
