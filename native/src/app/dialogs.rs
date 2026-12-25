@@ -6,7 +6,7 @@ impl TorrentApp {
     pub(super) fn add_modal(&mut self, ctx: &Context, p: Palette) {
         let mut submit = false;
         let modal = Modal::new(Id::new("add"))
-            .backdrop_color(Color32::from_black_alpha(155))
+            .backdrop_color(veil(p))
             .frame(modal_frame(p))
             .show(ctx, |ui| {
                 ui.set_width(480.0_f32.min(ctx.content_rect().width() - 80.0));
@@ -15,44 +15,42 @@ impl TorrentApp {
                     "Add a torrent",
                     "Start with a magnet link or a torrent file.",
                     Glyph::Magnet,
-                    BLUE,
+                    ACID,
                     p,
                     !self.adding,
                 ) {
                     self.add_open = false;
                 }
                 ui.add_space(12.0);
-                track(p).show(ui, |ui| {
-                        let width = (ui.available_width() - 2.0) / 2.0;
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        ui.add_enabled_ui(!self.adding, |ui| {
-                            ui.horizontal(|ui| {
-                                if segment(
-                                    ui,
-                                    "Magnet link",
-                                    !self.file_tab,
-                                    Some(Glyph::Magnet),
-                                    p,
-                                    Some(width),
-                                ) {
-                                    self.file_tab = false;
-                                    self.add_error = None;
-                                    self.add_focus = true;
-                                }
-                                if segment(
-                                    ui,
-                                    "Torrent file",
-                                    self.file_tab,
-                                    Some(Glyph::File),
-                                    p,
-                                    Some(width),
-                                ) {
-                                    self.file_tab = true;
-                                    self.add_error = None;
-                                }
-                            });
-                        });
+                ui.add_enabled_ui(!self.adding, |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let width = ui.available_width() / 2.0;
+                    ui.horizontal(|ui| {
+                        if segment(
+                            ui,
+                            "Magnet link",
+                            !self.file_tab,
+                            Some(Glyph::Magnet),
+                            p,
+                            width,
+                        ) {
+                            self.file_tab = false;
+                            self.add_error = None;
+                            self.add_focus = true;
+                        }
+                        if segment(
+                            ui,
+                            "Torrent file",
+                            self.file_tab,
+                            Some(Glyph::File),
+                            p,
+                            width,
+                        ) {
+                            self.file_tab = true;
+                            self.add_error = None;
+                        }
                     });
+                });
                 ui.add_space(12.0);
                 ui.add_enabled_ui(!self.adding, |ui| {
                     if self.file_tab {
@@ -63,43 +61,25 @@ impl TorrentApp {
                             WidgetInfo::labeled(WidgetType::Button, true, "Choose a torrent file")
                         });
                         let active = hovering || response.hovered();
-                        ui.painter().rect_filled(
-                            zone,
-                            12,
-                            if active {
-                                p.tint(BLUE, 0.06)
-                            } else if p.light {
-                                p.panel2
-                            } else {
-                                p.bg
-                            },
-                        );
+                        ui.painter()
+                            .rect_filled(zone, 0, if active { p.raised } else { p.panel });
                         dashed_outline(
                             ui.painter(),
-                            zone.shrink(0.5),
-                            12.0,
+                            zone.shrink(1.0),
                             Stroke::new(
-                                1.2_f32,
-                                if active {
-                                    BLUE
+                                2.0_f32,
+                                if active || response.has_focus() {
+                                    p.tone(VOLT)
                                 } else {
-                                    mix(p.border, p.muted, 0.35)
+                                    p.edge
                                 },
                             ),
                         );
-                        if response.has_focus() {
-                            ui.painter().rect_stroke(
-                                zone.expand(2.0),
-                                14,
-                                Stroke::new(2.0_f32, BLUE.gamma_multiply(0.7)),
-                                StrokeKind::Outside,
-                            );
-                        }
                         let badge = Rect::from_center_size(
                             zone.center() - vec2(0.0, 35.0),
                             vec2(36.0, 36.0),
                         );
-                        ui.painter().rect_filled(badge, 10, p.tint(BLUE, 0.12));
+                        ui.painter().rect_filled(badge, 0, ACID);
                         icon(
                             ui.painter(),
                             badge.shrink(9.0),
@@ -108,7 +88,7 @@ impl TorrentApp {
                             } else {
                                 Glyph::Up
                             },
-                            BLUE,
+                            INK,
                         );
                         let name = self
                             .selected_file
@@ -118,12 +98,12 @@ impl TorrentApp {
                             .unwrap_or_else(|| "Drop your .torrent file here".into());
                         let name = ui.painter().layout(
                             name,
-                            FontId::proportional(13.0),
+                            bold(14.0),
                             p.text,
                             zone.width() - 32.0,
                         );
                         ui.painter().galley(
-                            pos2(zone.center().x - name.size().x / 2.0, zone.center().y - 6.0),
+                            pos2(zone.center().x - name.size().x / 2.0, zone.center().y - 7.0),
                             name,
                             p.text,
                         );
@@ -137,7 +117,7 @@ impl TorrentApp {
                             zone.center() + vec2(0.0, 30.0),
                             Align2::CENTER_CENTER,
                             hint,
-                            FontId::proportional(11.0),
+                            FontId::monospace(11.5),
                             p.muted,
                         );
                         if response.clicked() {
@@ -158,7 +138,7 @@ impl TorrentApp {
                         }
                     } else {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Magnet link or infohash").size(12.0));
+                            ui.label(RichText::new("Magnet link or infohash").font(bold(13.5)));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if ghost(ui, "Paste", Some(Glyph::Clipboard), p).clicked() {
                                     match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
@@ -176,14 +156,12 @@ impl TorrentApp {
                                 }
                             });
                         });
-                        let field = ui.add_sized(
-                            [ui.available_width(), 104.0],
-                            TextEdit::multiline(&mut self.magnet_input)
-                                .id(Id::new("magnet-input"))
-                                .font(FontId::monospace(12.0))
-                                .hint_text("magnet:?xt=urn:btih:…")
-                                .margin(vec2(12.0, 12.0)),
-                        );
+                        let edit = TextEdit::multiline(&mut self.magnet_input)
+                            .id(Id::new("magnet-input"))
+                            .font(FontId::monospace(12.5))
+                            .hint_text(RichText::new("magnet:?xt=urn:btih:…").color(p.faint));
+                        let size = vec2(ui.available_width(), 104.0);
+                        let field = field(ui, edit, None, size, p);
                         if self.add_focus {
                             field.request_focus();
                             self.add_focus = false;
@@ -191,6 +169,7 @@ impl TorrentApp {
                         if field.changed() {
                             self.add_error = None;
                         }
+                        ui.add_space(4.0);
                         muted(
                             ui,
                             "Paste a magnet URI or a 40-character BitTorrent infohash.",
@@ -200,23 +179,7 @@ impl TorrentApp {
                 });
                 if let Some(error) = &self.add_error {
                     ui.add_space(4.0);
-                    Frame::new()
-                        .fill(p.tint(RED, 0.07))
-                        .stroke(Stroke::new(1.0_f32, p.tint(RED, 0.3)))
-                        .corner_radius(10)
-                        .inner_margin(12)
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                let (r, _) =
-                                    ui.allocate_exact_size(vec2(15.0, 15.0), Sense::hover());
-                                icon(ui.painter(), r, Glyph::Warning, p.ink(RED));
-                                ui.add(
-                                    Label::new(RichText::new(error).size(12.0).color(p.ink(RED)))
-                                        .wrap(),
-                                );
-                            });
-                        });
+                    alert(ui, error, Glyph::Warning, ALARM, p);
                 }
                 ui.add_space(18.0);
                 let valid = if self.file_tab {
@@ -226,13 +189,14 @@ impl TorrentApp {
                 };
                 ui.horizontal(|ui| {
                     if self.adding {
-                        ui.spinner();
+                        let (r, _) = ui.allocate_exact_size(vec2(34.0, 20.0), Sense::hover());
+                        snow(ui.painter(), r, 0.8, p);
                         muted(ui, "Adding torrent…", p);
                     } else {
                         // The monospace face carries the ↵ glyph on macOS.
                         ui.label(mono(
                             format!("{} to add", command_shortcut(ui.ctx(), Key::Enter)),
-                            10.5,
+                            11.5,
                             p.faint,
                         ));
                     }
@@ -240,11 +204,8 @@ impl TorrentApp {
                         ui.add_enabled_ui(valid && !self.adding, |ui| {
                             if primary(
                                 ui,
-                                if self.adding {
-                                    "Adding…"
-                                } else {
-                                    "+  Add torrent"
-                                },
+                                if self.adding { "Adding…" } else { "Add torrent" },
+                                (!self.adding).then_some(Glyph::Plus),
                             )
                             .clicked()
                             {
@@ -265,6 +226,7 @@ impl TorrentApp {
                     submit = true;
                 }
             });
+        crt_on(ctx, "add", modal.response.rect, p);
         if submit {
             if self.file_tab {
                 if let Some(path) = &self.selected_file {
@@ -309,7 +271,7 @@ impl TorrentApp {
             return;
         };
         let modal = Modal::new(Id::new("delete"))
-            .backdrop_color(Color32::from_black_alpha(155))
+            .backdrop_color(veil(p))
             .frame(modal_frame(p))
             .show(ctx, |ui| {
                 ui.set_width(440.0);
@@ -318,16 +280,16 @@ impl TorrentApp {
                     "Remove this torrent?",
                     "Choose what happens to its downloaded files.",
                     Glyph::Trash,
-                    RED,
+                    ALARM,
                     p,
                     true,
                 ) {
                     self.deleting = None;
                 }
                 ui.add_space(14.0);
-                inset(p).show(ui, |ui| {
+                card(p).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    clipped_text(ui, &t.name, 13.0, p.text, 2, 34.0);
+                    clipped_text(ui, &t.name, bold(14.5), p.text, 2, 38.0);
                     small(
                         ui,
                         format!(
@@ -340,27 +302,16 @@ impl TorrentApp {
                     );
                 });
                 ui.add_space(8.0);
-                Frame::new()
-                    .fill(if self.delete_files {
-                        p.tint(RED, 0.06)
-                    } else {
-                        p.panel
-                    })
+                card(p)
                     .stroke(Stroke::new(
-                        1.0_f32,
-                        if self.delete_files {
-                            p.tint(RED, 0.4)
-                        } else {
-                            p.border
-                        },
+                        2.0_f32,
+                        if self.delete_files { ALARM } else { p.rule },
                     ))
-                    .corner_radius(10)
-                    .inner_margin(14)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.checkbox(
                             &mut self.delete_files,
-                            RichText::new("Also delete downloaded files").size(12.5),
+                            RichText::new("Also delete downloaded files").font(bold(13.5)),
                         );
                         ui.add_space(2.0);
                         muted(
@@ -404,6 +355,7 @@ impl TorrentApp {
                     });
                 });
             });
+        crt_on(ctx, "delete", modal.response.rect, p);
         if modal.should_close() {
             self.deleting = None;
         }
@@ -411,7 +363,7 @@ impl TorrentApp {
 
     pub(super) fn preferences(&mut self, ctx: &Context, p: Palette) {
         let modal = Modal::new(Id::new("preferences"))
-            .backdrop_color(Color32::from_black_alpha(155))
+            .backdrop_color(veil(p))
             .frame(modal_frame(p))
             .show(ctx, |ui| {
                 ui.set_width(500.0);
@@ -424,7 +376,7 @@ impl TorrentApp {
                         "Make Torrent feel at home on your PC."
                     },
                     Glyph::Settings,
-                    BLUE,
+                    VOLT,
                     p,
                     true,
                 ) {
@@ -435,52 +387,44 @@ impl TorrentApp {
                     .max_height((ctx.content_rect().height() - 216.0).max(240.0))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        ui.add_space(18.0);
-                        eyebrow(ui, "Appearance", p);
-                        track(p).show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            let width = (ui.available_width() - 2.0) / 2.0;
+                        ui.add_space(12.0);
+                        section(ui, "Appearance", 16.0, p);
+                        ui.add_space(4.0);
+                        ui.scope(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let width = ui.available_width() / 2.0;
                             ui.horizontal(|ui| {
-                                if segment(
-                                    ui,
-                                    "Dark",
-                                    !self.settings.light,
-                                    Some(Glyph::Moon),
-                                    p,
-                                    Some(width),
-                                ) {
+                                let light = self.settings.light;
+                                if segment(ui, "Dark", !light, Some(Glyph::Moon), p, width) {
                                     self.settings.light = false;
                                     self.persist_settings();
                                 }
-                                if segment(
-                                    ui,
-                                    "Light",
-                                    self.settings.light,
-                                    Some(Glyph::Sun),
-                                    p,
-                                    Some(width),
-                                ) {
+                                if segment(ui, "Light", light, Some(Glyph::Sun), p, width) {
                                     self.settings.light = true;
                                     self.persist_settings();
                                 }
                             });
                         });
-                        ui.add_space(14.0);
-                        divider(ui, p);
-                        ui.add_space(12.0);
-                        ui.label(display("Download location", 14.0).color(p.text));
+                        ui.add_space(20.0);
+                        section(ui, "Download location", 16.0, p);
                         muted(ui, "Choose where new torrents save their files.", p);
-                        inset(p)
-                            .inner_margin(Margin::symmetric(12, 8))
+                        card(p)
+                            .inner_margin(Margin::symmetric(12, 10))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
-                                    let width = (ui.available_width() - 112.0).max(120.0);
+                                    let button = button_width(
+                                        ui,
+                                        "Choose…",
+                                        Some(Glyph::Folder),
+                                        ButtonKind::Compact,
+                                    );
+                                    let width = (ui.available_width() - button - 14.0).max(120.0);
                                     ui.add_sized(
                                         [width, 34.0],
                                         Label::new(mono(
                                             self.settings.download_dir.display().to_string(),
-                                            11.0,
+                                            12.0,
                                             p.text,
                                         ))
                                         .truncate(),
@@ -488,7 +432,7 @@ impl TorrentApp {
                                     .on_hover_text(
                                         self.settings.download_dir.display().to_string(),
                                     );
-                                    if secondary(ui, "Choose…", Some(Glyph::Folder), p).clicked()
+                                    if compact(ui, "Choose…", Some(Glyph::Folder), p).clicked()
                                         && let Some(path) = rfd::FileDialog::new()
                                             .set_directory(&self.settings.download_dir)
                                             .pick_folder()
@@ -504,16 +448,15 @@ impl TorrentApp {
                             "Existing torrents keep their current download location.",
                             p,
                         );
-                        ui.add_space(14.0);
-                        divider(ui, p);
-                        ui.add_space(12.0);
-                        ui.label(display("Bring your library along", 14.0).color(p.text));
+                        ui.add_space(20.0);
+                        section(ui, "Bring your library along", 16.0, p);
                         muted(
                             ui,
                             "Import saved magnets from your previous WebTorrent session.",
                             p,
                         );
-                        if secondary(ui, "Import session…", Some(Glyph::Library), p).clicked()
+                        ui.add_space(4.0);
+                        if compact(ui, "Import session…", Some(Glyph::Library), p).clicked()
                             && let Some(path) = rfd::FileDialog::new()
                                 .set_title("Choose the old downloads/.state.json")
                                 .add_filter("Session JSON", &["json"])
@@ -524,8 +467,8 @@ impl TorrentApp {
                         ui.add_space(8.0);
                         CollapsingHeader::new(
                             RichText::new("Storage & shortcuts")
-                                .size(11.5)
-                                .color(p.muted),
+                                .font(mono_bold(12.0))
+                                .color(p.text),
                         )
                         .show(ui, |ui| {
                             small(ui, self.paths.data.display().to_string(), p);
@@ -545,16 +488,17 @@ impl TorrentApp {
                 divider(ui, p);
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                    brand_mark(ui.painter(), r);
-                    ui.label(RichText::new("Torrent 2.1").size(11.5).color(p.faint));
+                    let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
+                    sticker_tile(ui.painter(), r);
+                    small(ui, "Pirate Signal · Torrent 2.1", p);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary(ui, "Done").clicked() {
+                        if primary(ui, "Done", None).clicked() {
                             self.settings_open = false;
                         }
                     });
                 });
             });
+        crt_on(ctx, "preferences", modal.response.rect, p);
         if modal.should_close() {
             self.settings_open = false;
         }

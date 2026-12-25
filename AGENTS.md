@@ -8,10 +8,14 @@ editing. Use a feature branch; do not commit or push directly to `main`.
 ## Architecture and ownership
 
 - `native/src/main.rs`: process startup, native window/icon, and diagnostic CLI.
-- `native/src/app.rs`: UI state, navigation, library/discovery, and frame updates.
-  `app/dialogs.rs` owns Add, Remove, and Preferences; `app/details.rs` owns drawers.
+- `native/src/app.rs`: UI state, navigation, and frame updates. `app/shell.rs` owns
+  the header, ticker, status deck, and footer; `app/library.rs` and `app/discover.rs`
+  the two pages; `app/dialogs.rs` Add, Remove, and Preferences; `app/details.rs` drawers.
 - `native/src/design.rs`: shared colors, typography, accessible controls, and layout.
-  Reuse these controls rather than creating competing visual systems.
+  `design/receiver.rs` draws the Pirate Signal parts (logo, dial, snow, test cards)
+  and `design/icons.rs` the icons. The look follows the Pirate Signal site; light is
+  the same system inverted. Reuse these controls rather than creating competing
+  visual systems, and animate only when focused and reduced motion is off.
 - `native/src/engine.rs`: torrent worker, commands, lifecycle, metadata, and recovery.
   UI code sends commands and reads immutable snapshots; it must not own torrent
   handles or hold engine locks while rendering.

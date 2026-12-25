@@ -39,6 +39,7 @@ try {
     $executable = Join-Path $staging 'Torrent.exe'
     Copy-Item -LiteralPath $binary -Destination $executable
     Copy-Item -LiteralPath (Join-Path $repo 'docs/windows-release-readme.txt') -Destination (Join-Path $staging 'README.txt')
+    Copy-Item -LiteralPath (Join-Path $repo 'native/assets/fonts/OFL.txt') -Destination (Join-Path $staging 'Fonts-OFL.txt')
 
     $version = (Get-Item -LiteralPath $executable).VersionInfo
     if ($version.ProductName -ne 'Torrent Desktop' -or $version.ProductVersion -ne $package.version) {

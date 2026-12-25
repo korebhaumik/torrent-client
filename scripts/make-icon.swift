@@ -1,14 +1,14 @@
 import AppKit
 import Foundation
 
-// Draws the same artwork as native/assets/brand.svg and `brand_mark` in
-// native/src/design.rs: the magnet from native/assets/magnet.svg in white on a
-// gradient tile. Coordinates use the SVG's 1024-unit, y-down space.
+// Draws the same artwork as native/assets/brand.svg and `emblem` in
+// native/src/design/receiver.rs: the magnet from native/assets/magnet.svg in ink
+// on Pirate Signal's acid and magenta tile. Coordinates use the SVG's 1024-unit, y-down space.
 let folder = "native/assets/Torrent.iconset"
 try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
 
 func color(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> NSColor {
-    NSColor(calibratedRed: r / 255, green: g / 255, blue: b / 255, alpha: a)
+    NSColor(deviceRed: r / 255, green: g / 255, blue: b / 255, alpha: a)
 }
 
 // magnet.svg places the magnet at (252, 425) tilted 35°; the logo then centers
@@ -37,16 +37,19 @@ for size in [16, 32, 64, 128, 256, 512, 1024] {
     let tile = NSBezierPath(roundedRect: NSRect(x: 64, y: 64, width: 896, height: 896), xRadius: 200, yRadius: 200)
     NSGraphicsContext.saveGraphicsState()
     tile.addClip()
-    NSGradient(colors: [color(56, 189, 248), color(99, 102, 241), color(139, 92, 246)],
-               atLocations: [0, 0.5, 1], colorSpace: .deviceRGB)!
-        .draw(from: NSPoint(x: 64, y: 64), to: NSPoint(x: 960, y: 960),
-              options: [.drawsBeforeStartingLocation, .drawsAfterEndingLocation])
-    NSGradient(starting: color(255, 255, 255, 0.18), ending: color(255, 255, 255, 0))!
-        .draw(from: NSPoint(x: 512, y: 64), to: NSPoint(x: 512, y: 560), options: [.drawsBeforeStartingLocation])
+    color(198, 255, 0).setFill()
+    tile.fill()
+    let wedge = NSBezierPath()
+    wedge.move(to: NSPoint(x: 960, y: 64))
+    wedge.line(to: NSPoint(x: 960, y: 960))
+    wedge.line(to: NSPoint(x: 476, y: 960))
+    wedge.close()
+    color(255, 46, 166).setFill()
+    wedge.fill()
     NSGraphicsContext.restoreGraphicsState()
 
-    NSColor.white.setFill()
-    NSColor.white.setStroke()
+    color(5, 5, 5).setFill()
+    color(5, 5, 5).setStroke()
     // Body: the U's centerline (radius 128) stroked 84 wide with flat ends.
     let body = NSBezierPath()
     body.move(to: magnet(-128, -95))

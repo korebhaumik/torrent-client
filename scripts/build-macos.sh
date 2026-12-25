@@ -38,6 +38,7 @@ rm -f "$bundle/Contents/Resources/Torrent.icns"
 # The LGPL and BSD licenses require these notices with every copy of the app.
 mkdir -p "$bundle/Contents/Resources/Licenses"
 cp .tools/ffmpeg/licenses/*.txt "$bundle/Contents/Resources/Licenses/"
+cp native/assets/fonts/OFL.txt "$bundle/Contents/Resources/Licenses/Fonts-OFL.txt"
 codesign --force --deep --sign - "$bundle"
 codesign --verify --deep --strict "$bundle"
 printf 'Built: %s\n' "$bundle"

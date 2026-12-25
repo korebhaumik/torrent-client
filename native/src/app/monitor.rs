@@ -1,7 +1,7 @@
 use super::*;
 use tokio::sync::watch;
 
-const MINI_SIZE: [f32; 2] = [492.0, 136.0];
+const MINI_SIZE: [f32; 2] = [520.0, 158.0];
 
 pub(super) struct Monitor {
     hash: String,
@@ -30,13 +30,13 @@ impl Monitor {
 
 pub(super) fn speed_status(stats: BufferStats) -> (&'static str, Color32) {
     if stats.through_end {
-        ("Buffered to end", GREEN)
+        ("Buffered to end", ACID)
     } else if stats.download_bps < stats.demand_bps {
-        ("Too slow", RED)
+        ("Too slow", ALARM)
     } else if stats.download_bps < stats.demand_bps.saturating_mul(5) / 4 {
-        ("Little headroom", YELLOW)
+        ("Little headroom", VOLT)
     } else {
-        ("Speed sufficient", GREEN)
+        ("Speed sufficient", ACID)
     }
 }
 
@@ -97,20 +97,28 @@ impl TorrentApp {
         };
         let state = *monitor.updates.borrow();
         let frame = Frame::new()
-            .fill(p.panel)
-            .inner_margin(Margin::symmetric(18, 12));
+            .fill(p.bg)
+            .inner_margin(Margin::symmetric(24, 12));
+        // Docked panels follow the page column, which can outgrow a `Margin`.
+        let docked = Frame::new()
+            .fill(p.bg)
+            .inner_margin(Margin::symmetric(0, 12));
         let mut stop = false;
         if monitor.floating {
             TopBottomPanel::bottom("floating-stream")
-                .frame(frame)
+                .frame(docked)
+                .show_separator_line(false)
                 .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        icon_badge(ui, Glyph::Play, BLUE, p, 26.0);
-                        muted(ui, "Stream monitor is floating", p);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ghost(ui, "Dock monitor", None, p).clicked() {
-                                monitor.floating = false;
-                            }
+                    top_rule(ui, p);
+                    gutter(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            icon_badge(ui, Glyph::Play, ACID, 28.0);
+                            muted(ui, "Stream monitor is floating", p);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if compact(ui, "Dock monitor", None, p).clicked() {
+                                    monitor.floating = false;
+                                }
+                            });
                         });
                     });
                 });
@@ -133,9 +141,11 @@ impl TorrentApp {
             );
         } else {
             TopBottomPanel::bottom("stream-monitor")
-                .frame(frame)
+                .frame(docked)
+                .show_separator_line(false)
                 .show(ctx, |ui| {
-                    stop = monitor.draw(ui, file, state, p);
+                    top_rule(ui, p);
+                    gutter(ui, |ui| stop = monitor.draw(ui, file, state, p));
                 });
         }
         if stop {
@@ -144,6 +154,16 @@ impl TorrentApp {
             self.notice("Stream stopped. Torrent stays in your library.", false);
         }
     }
+}
+
+/// The rule between a bottom panel with 12px of padding and what is above it.
+fn top_rule(ui: &Ui, p: Palette) {
+    let r = ui.max_rect();
+    ui.painter().hline(
+        ui.ctx().content_rect().x_range(),
+        r.top() - 11.0,
+        Stroke::new(2.0_f32, p.line),
+    );
 }
 
 impl Monitor {
@@ -162,9 +182,9 @@ impl Monitor {
         };
         let starting = matches!(state, StreamStatus::Buffering(_) | StreamStatus::Preparing);
         let (label, tone) = match state {
-            _ if full => ("Downloaded", GREEN),
-            StreamStatus::Preparing => ("Preparing", BLUE),
-            StreamStatus::Waiting => ("Waiting for player", BLUE),
+            _ if full => ("Downloaded", ACID),
+            StreamStatus::Preparing => ("Preparing", PAPER),
+            StreamStatus::Waiting => ("Waiting for player", PAPER),
             StreamStatus::Buffering(s) | StreamStatus::Streaming(s) => speed_status(s),
         };
         let mut stop = false;
@@ -176,13 +196,13 @@ impl Monitor {
                     self.floating = false;
                 }
             } else {
-                icon_badge(ui, Glyph::Play, BLUE, p, 30.0);
+                icon_badge(ui, Glyph::Play, ACID, 34.0);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 stop = ghost(ui, if starting { "Cancel" } else { "Stop stream" }, None, p)
                     .on_hover_text("End this stream and keep downloading")
                     .clicked();
-                if secondary(
+                if compact(
                     ui,
                     if self.floating { "Dock" } else { "Float" },
                     Some(Glyph::External),
@@ -203,7 +223,7 @@ impl Monitor {
                         .file_name()
                         .and_then(|s| s.to_str())
                         .unwrap_or(&file.name);
-                    ui.add(Label::new(display(name, 15.0).color(p.text)).truncate())
+                    ui.add(Label::new(display(name, 14.5).color(p.text)).truncate())
                         .on_hover_text(&file.name);
                 });
             });
@@ -221,7 +241,7 @@ impl Monitor {
             } else {
                 "Stream ready".into()
             };
-            ui.label(display(lead,19.0).color(p.text))
+            ui.label(display(lead, 18.0).color(p.text))
                 .on_hover_text(if timeline.is_some() {
                     "Continuous video loaded ahead of the playback position"
                 } else {
@@ -231,7 +251,8 @@ impl Monitor {
                 status_pill(ui,label,tone,p).on_hover_text("Speed sufficient means the torrent is downloading at least 25% faster than estimated demand. Missing pieces can still cause pauses.");
             });
         });
-        progress(ui, if full { 1.0 } else { fraction }, tone, 5.0, p);
+        let bar = if tone == PAPER { p.line } else { tone };
+        progress(ui, if full { 1.0 } else { fraction }, bar, 6.0, p);
         if full {
             muted(
                 ui,
@@ -245,9 +266,8 @@ impl Monitor {
                     muted(ui, title, p);
                     ui.label(
                         RichText::new(speed(value as f64))
-                            .size(12.0)
-                            .color(p.text)
-                            .strong(),
+                            .font(mono_bold(12.0))
+                            .color(p.text),
                     );
                     ui.add_space(4.0);
                 }
@@ -302,7 +322,7 @@ mod tests {
                 },
                 |ctx| {
                     CentralPanel::default()
-                        .frame(Frame::new().inner_margin(Margin::symmetric(18, 12)))
+                        .frame(Frame::new().inner_margin(Margin::symmetric(24, 12)))
                         .show(ctx, |ui| {
                             monitor.draw(ui, &file, state, Palette::new(light));
                             assert!(
