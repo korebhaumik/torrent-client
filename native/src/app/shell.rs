@@ -3,7 +3,7 @@
 use super::*;
 
 impl TorrentApp {
-    pub(super) fn header(&mut self, ctx: &Context, snapshot: &Snapshot, p: Palette) {
+    pub(super) fn header(&mut self, ctx: &Context, p: Palette) {
         TopBottomPanel::top("header")
             .exact_height(66.0)
             .show_separator_line(false)
@@ -70,16 +70,12 @@ impl TorrentApp {
                         self.persist_settings();
                     }
                     ui.add_space(2.0);
-                    let clock = 128.0;
                     let room = ui.available_width() - 16.0;
-                    let width = (room - clock).clamp(170.0, 260.0).min(room);
+                    let width = room.clamp(170.0, 320.0).min(room);
                     if self.view == "discover" {
                         self.search_field(ui, width, p);
                     } else {
                         self.library_filter(ui, width, p);
-                    }
-                    if ui.available_width() > clock {
-                        on_air(ui, snapshot.ready, p);
                     }
                 });
             });
@@ -368,42 +364,6 @@ impl TorrentApp {
                     });
             });
     }
-}
-
-/// The on-air light with the local time. It waits in volt until the engine runs.
-fn on_air(ui: &mut Ui, ready: bool, p: Palette) {
-    let color = p.tone(if ready { ALARM } else { VOLT });
-    let time = chrono::Local::now().format("%H:%M").to_string();
-    let mut job = text::LayoutJob::default();
-    for (text, color) in [
-        (if ready { "On air " } else { "Tuning " }, color),
-        (&time, p.text),
-    ] {
-        job.append(
-            text,
-            0.0,
-            TextFormat {
-                font_id: mono_bold(12.0),
-                color,
-                ..Default::default()
-            },
-        );
-    }
-    let galley = ui.fonts_mut(|f| f.layout_job(job));
-    let (r, response) = ui.allocate_exact_size(galley.size() + vec2(32.0, 14.0), Sense::hover());
-    ui.painter()
-        .rect_stroke(r, 0, Stroke::new(2.0_f32, color), StrokeKind::Inside);
-    beacon(ui.painter(), pos2(r.left() + 14.0, r.center().y), color);
-    ui.painter()
-        .galley(pos2(r.left() + 24.0, r.top() + 7.0), galley, color);
-    let state = if ready {
-        "Engine ready"
-    } else {
-        "Starting engine"
-    };
-    response
-        .widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, format!("{state}, {time}")));
-    response.on_hover_text(state);
 }
 
 /// The station's sign-off, pushed to the bottom of short pages.

@@ -271,7 +271,7 @@ impl eframe::App for TorrentApp {
             }
         }
         self.record_history(&snapshot);
-        self.header(ctx, &snapshot, p);
+        self.header(ctx, p);
         self.deck(ctx, &snapshot, p);
         self.stream_monitor(ctx, &snapshot, p);
         CentralPanel::default()
