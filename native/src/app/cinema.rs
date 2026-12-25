@@ -3,6 +3,9 @@ use crate::player::{Player, Timeline};
 use raw_window_handle::HasWindowHandle;
 use tokio::sync::oneshot;
 
+/// How long fullscreen controls stay after the last mouse movement.
+const REVEAL_SECONDS: f64 = 2.0;
+
 pub(super) enum View {
     Hidden,
     Open,
@@ -15,7 +18,9 @@ pub(super) struct Screen {
     player: Option<Player>,
     error: Option<String>,
     hidden: bool,
+    /// The player, not the window's own button, entered fullscreen.
     fullscreen: bool,
+    reveal: Reveal,
     drag: Option<f64>,
     volume: f32,
     muted: bool,
@@ -30,6 +35,7 @@ impl Screen {
             error: None,
             hidden: false,
             fullscreen: false,
+            reveal: Reveal::default(),
             drag: None,
             volume: 1.0,
             muted: false,
@@ -87,50 +93,71 @@ impl Screen {
             }
             self.url = Some(url);
         }
+        // The window can also enter or leave fullscreen through the system.
+        let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        self.fullscreen &= full;
         let escape = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        let mut hide = escape && !self.fullscreen;
+        let mut hide = escape && !full;
         let mut close = false;
-        let mut toggle_full = (escape && self.fullscreen)
-            || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F));
-        TopBottomPanel::top("video-title")
-            .frame(
-                Frame::new()
-                    .fill(p.panel)
-                    .inner_margin(Margin::symmetric(20, 10)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    hide |= ghost(ui, "Library", Some(Glyph::Library), p)
-                        .on_hover_text("Return to the library and keep playing")
-                        .clicked();
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        close =
-                            icon_button(ui, Glyph::Close, "Stop stream and keep downloading", p)
-                                .clicked();
-                        toggle_full |= ghost(
-                            ui,
-                            if self.fullscreen {
-                                "Exit fullscreen"
-                            } else {
-                                "Fullscreen"
-                            },
-                            Some(Glyph::External),
-                            p,
-                        )
-                        .on_hover_text("F")
-                        .clicked();
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            let title = file
-                                .path
-                                .file_name()
-                                .and_then(|s| s.to_str())
-                                .unwrap_or(&file.name);
-                            ui.add(Label::new(display(title, 16.0).color(p.text)).truncate())
-                                .on_hover_text(&file.name);
+        let mut toggle_full =
+            (escape && full) || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F));
+        // Only the macOS player can draw controls over the picture.
+        let overlay = cfg!(target_os = "macos") && full && self.player.is_some();
+        let bars = !overlay || self.reveal.update(ctx) || self.drag.is_some();
+        if !bars {
+            ctx.set_cursor_icon(CursorIcon::None);
+        }
+        #[cfg(target_os = "macos")]
+        if overlay && let Some(player) = &mut self.player {
+            // Panels share this layer, so they appear above the picture.
+            let painter = ctx.layer_painter(LayerId::background());
+            player.paint(&painter, ctx.content_rect());
+        }
+        if bars {
+            TopBottomPanel::top("video-title")
+                .frame(
+                    Frame::new()
+                        .fill(p.panel)
+                        .inner_margin(Margin::symmetric(20, 10)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        hide |= ghost(ui, "Library", Some(Glyph::Library), p)
+                            .on_hover_text("Return to the library and keep playing")
+                            .clicked();
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            close = icon_button(
+                                ui,
+                                Glyph::Close,
+                                "Stop stream and keep downloading",
+                                p,
+                            )
+                            .clicked();
+                            toggle_full |= ghost(
+                                ui,
+                                if full {
+                                    "Exit fullscreen"
+                                } else {
+                                    "Fullscreen"
+                                },
+                                Some(Glyph::External),
+                                p,
+                            )
+                            .on_hover_text("F")
+                            .clicked();
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                let title = file
+                                    .path
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or(&file.name);
+                                ui.add(Label::new(display(title, 16.0).color(p.text)).truncate())
+                                    .on_hover_text(&file.name);
+                            });
                         });
                     });
                 });
-            });
+        }
         if close || hide {
             self.exit_fullscreen(ctx);
             if close {
@@ -145,45 +172,54 @@ impl Screen {
             return View::Hidden;
         }
         if toggle_full {
-            self.fullscreen = !self.fullscreen;
+            self.fullscreen = !full;
+            self.reveal = Reveal::default();
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
         }
         if let Some(player) = &mut self.player {
             let result = player.timeline().and_then(|mut timeline| {
                 timeline.normalize();
-                let control = TopBottomPanel::bottom("transport")
-                    .frame(
-                        Frame::new()
-                            .fill(p.panel)
-                            .inner_margin(Margin::symmetric(24, 12)),
-                    )
-                    .show(ctx, |ui| {
-                        #[cfg(target_os = "macos")]
-                        if let Some(notice) = player.notice() {
-                            muted(ui, notice, p);
-                        }
-                        playback_status(ui, &timeline, file, state, p);
-                        controls(
-                            ui,
-                            player,
-                            &timeline,
-                            &mut self.drag,
-                            &mut self.volume,
-                            &mut self.muted,
-                            p,
+                let mut actions = Actions::from_keys(ctx);
+                if bars {
+                    TopBottomPanel::bottom("transport")
+                        .frame(
+                            Frame::new()
+                                .fill(p.panel)
+                                .inner_margin(Margin::symmetric(24, 12)),
                         )
-                    });
-                control.inner?;
+                        .show(ctx, |ui| {
+                            #[cfg(target_os = "macos")]
+                            if let Some(notice) = player.notice() {
+                                muted(ui, notice, p);
+                            }
+                            playback_status(ui, &timeline, file, state, p);
+                            controls(
+                                ui,
+                                &timeline,
+                                &mut actions,
+                                &mut self.drag,
+                                &mut self.volume,
+                                self.muted,
+                                p,
+                            );
+                        });
+                }
+                actions.apply(player, &timeline, self.volume, &mut self.muted)?;
+                // A paused seek still has to show its picture.
+                #[cfg(target_os = "macos")]
+                if !timeline.paused || timeline.waiting {
+                    ctx.request_repaint_after(Duration::from_millis(12));
+                }
+                if overlay {
+                    return Ok(());
+                }
                 CentralPanel::default()
                     .frame(Frame::new().fill(Color32::BLACK))
                     .show(ctx, |ui| {
                         #[cfg(target_os = "macos")]
                         {
-                            // A paused seek still has to show its picture.
-                            if !timeline.paused || timeline.waiting {
-                                ctx.request_repaint_after(Duration::from_millis(12));
-                            }
-                            player.paint(ui)
+                            player.paint(ui.painter(), ui.max_rect());
+                            Ok(())
                         }
                         #[cfg(windows)]
                         {
@@ -228,6 +264,82 @@ impl Screen {
         }
         View::Open
     }
+}
+
+/// Shows fullscreen controls only around recent mouse movement or Tab navigation.
+#[derive(Default)]
+struct Reveal {
+    until: f64,
+}
+
+impl Reveal {
+    fn update(&mut self, ctx: &Context) -> bool {
+        ctx.input(|i| {
+            if i.pointer.delta() != Vec2::ZERO || i.pointer.any_down() || i.key_pressed(Key::Tab) {
+                self.until = i.time + REVEAL_SECONDS;
+            }
+            i.time < self.until
+        })
+    }
+}
+
+/// What the user asked for this frame, by keyboard or through the controls.
+#[derive(Default)]
+struct Actions {
+    toggle: bool,
+    mute: bool,
+    shift: f64,
+    seek: Option<f64>,
+    volume_changed: bool,
+}
+
+impl Actions {
+    fn from_keys(ctx: &Context) -> Self {
+        let key = |key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+        Self {
+            toggle: key(Key::Space),
+            mute: key(Key::M),
+            shift: if key(Key::ArrowLeft) {
+                -10.0
+            } else if key(Key::ArrowRight) {
+                10.0
+            } else {
+                0.0
+            },
+            ..Self::default()
+        }
+    }
+
+    fn apply(
+        self,
+        player: &Player,
+        t: &Timeline,
+        volume: f32,
+        muted: &mut bool,
+    ) -> anyhow::Result<()> {
+        let mut seek = self.seek;
+        if t.duration > 0.0 && self.shift != 0.0 {
+            seek = Some((t.position + self.shift).clamp(0.0, t.duration));
+        }
+        if let Some(to) = seek {
+            player.seek(to)?;
+        }
+        if self.toggle {
+            if finished(t) {
+                player.seek(0.0)?;
+            }
+            player.pause(!t.paused)?;
+        }
+        if self.mute || self.volume_changed {
+            *muted = self.mute && !*muted;
+            player.volume(if *muted { 0.0 } else { volume })?;
+        }
+        Ok(())
+    }
+}
+
+fn finished(t: &Timeline) -> bool {
+    t.duration > 0.0 && t.position >= t.duration - 0.1 && t.paused
 }
 
 fn clock(seconds: f64) -> String {
@@ -291,48 +403,36 @@ fn playback_status(ui: &mut Ui, t: &Timeline, file: &TorrentFile, state: StreamS
 
 fn controls(
     ui: &mut Ui,
-    player: &Player,
     t: &Timeline,
+    actions: &mut Actions,
     drag: &mut Option<f64>,
     volume: &mut f32,
-    muted_audio: &mut bool,
+    muted_audio: bool,
     p: Palette,
-) -> anyhow::Result<()> {
-    let key = |key| ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, key));
-    let mut toggle = key(Key::Space);
-    let mut mute = key(Key::M);
-    let mut shift = if key(Key::ArrowLeft) {
-        -10.0
-    } else if key(Key::ArrowRight) {
-        10.0
-    } else {
-        0.0
-    };
-    let mut volume_changed = false;
-    let mut seek = seek_bar(ui, t, drag, p);
-    let finished = t.duration > 0.0 && t.position >= t.duration - 0.1 && t.paused;
+) {
+    actions.seek = seek_bar(ui, t, drag, p);
     ui.horizontal(|ui| {
-        let (label, icon) = if finished {
+        let (label, icon) = if finished(t) {
             ("Replay", Glyph::Refresh)
         } else if t.paused {
             ("Play", Glyph::Play)
         } else {
             ("Pause", Glyph::Pause)
         };
-        toggle |= action(ui, label, Some(icon), ButtonKind::Primary, p)
+        actions.toggle |= action(ui, label, Some(icon), ButtonKind::Primary, p)
             .on_hover_text("Space")
             .clicked();
         if ghost(ui, "−10 s", None, p)
             .on_hover_text("Seek back 10 seconds · Left arrow")
             .clicked()
         {
-            shift = -10.0;
+            actions.shift = -10.0;
         }
         if ghost(ui, "+10 s", None, p)
             .on_hover_text("Seek forward 10 seconds · Right arrow")
             .clicked()
         {
-            shift = 10.0;
+            actions.shift = 10.0;
         }
         ui.label(
             RichText::new(format!(
@@ -345,35 +445,18 @@ fn controls(
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().slider_width = 90.0;
-            volume_changed = ui
+            actions.volume_changed = ui
                 .add(
                     Slider::new(volume, 0.0..=1.0)
                         .show_value(false)
                         .text("Volume"),
                 )
                 .changed();
-            mute |= ghost(ui, if *muted_audio { "Unmute" } else { "Mute" }, None, p)
+            actions.mute |= ghost(ui, if muted_audio { "Unmute" } else { "Mute" }, None, p)
                 .on_hover_text("M")
                 .clicked();
         });
     });
-    if t.duration > 0.0 && shift != 0.0 {
-        seek = Some((t.position + shift).clamp(0.0, t.duration));
-    }
-    if let Some(to) = seek {
-        player.seek(to)?;
-    }
-    if toggle {
-        if finished {
-            player.seek(0.0)?;
-        }
-        player.pause(!t.paused)?;
-    }
-    if mute || volume_changed {
-        *muted_audio = mute && !*muted_audio;
-        player.volume(if *muted_audio { 0.0 } else { *volume })?;
-    }
-    Ok(())
 }
 
 // Keep the accessible slider for pointer capture and keyboard interaction.
@@ -451,5 +534,43 @@ fn seek_bar(ui: &mut Ui, t: &Timeline, drag: &mut Option<f64>, p: Palette) -> Op
         Some(value)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shown(reveal: &mut Reveal, ctx: &Context, time: f64, events: Vec<Event>) -> bool {
+        let input = RawInput {
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut shown = false;
+        let _ = ctx.run(input, |ctx| shown = reveal.update(ctx));
+        shown
+    }
+
+    #[test]
+    fn fullscreen_controls_appear_only_around_mouse_or_tab_use() {
+        let (mut reveal, ctx) = (Reveal::default(), Context::default());
+        let at = |x| vec![Event::PointerMoved(pos2(x, 10.0))];
+        let press = |key| {
+            vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]
+        };
+        assert!(!shown(&mut reveal, &ctx, 10.0, at(10.0)));
+        assert!(!shown(&mut reveal, &ctx, 10.1, press(Key::Space)));
+        assert!(shown(&mut reveal, &ctx, 11.0, at(20.0)));
+        assert!(shown(&mut reveal, &ctx, 12.9, vec![]));
+        assert!(!shown(&mut reveal, &ctx, 13.1, at(20.0)));
+        assert!(shown(&mut reveal, &ctx, 14.0, press(Key::Tab)));
+        assert!(!shown(&mut reveal, &ctx, 16.1, vec![]));
     }
 }

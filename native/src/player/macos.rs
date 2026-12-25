@@ -46,7 +46,8 @@ impl Player {
         })
     }
 
-    pub fn paint(&mut self, ui: &mut egui::Ui) -> Result<()> {
+    /// Draws the current picture centered in `area` on black.
+    pub fn paint(&mut self, painter: &egui::Painter, area: egui::Rect) {
         let picture = self.shared.lock().picture().cloned();
         if let Some(picture) = picture.filter(|p| p.serial != self.shown) {
             self.shown = picture.serial;
@@ -55,25 +56,25 @@ impl Player {
             match &mut self.texture {
                 Some(texture) => texture.set(image, TextureOptions::LINEAR),
                 None => {
-                    let texture = ui
-                        .ctx()
-                        .load_texture("movie", image, TextureOptions::LINEAR);
+                    let texture =
+                        painter
+                            .ctx()
+                            .load_texture("movie", image, TextureOptions::LINEAR);
                     self.texture = Some(texture);
                 }
             }
         }
+        painter.rect_filled(area, 0.0, Color32::BLACK);
         if let Some(texture) = &self.texture {
-            let area = ui.max_rect();
             let width = area.width().min(area.height() * self.aspect);
             let size = egui::vec2(width, width / self.aspect);
-            ui.painter().image(
+            painter.image(
                 texture.id(),
                 egui::Rect::from_center_size(area.center(), size),
                 egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
                 Color32::WHITE,
             );
         }
-        Ok(())
     }
 
     pub fn timeline(&self) -> Result<Timeline> {

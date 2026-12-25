@@ -39,7 +39,8 @@ loaded by the player, including separate ranges after a seek. The buffered
 seconds count stops at the first gap ahead of the playhead. Click or drag
 to seek. Press **Space** to pause or resume, **← / →** to jump 10 seconds,
 **M** to mute and **F** for fullscreen. **Esc** leaves fullscreen or returns
-to the library. Playback continues in the background until you close the player
+to the library. On macOS, fullscreen shows only the video; move the mouse or
+press **Tab** to bring the controls back for two seconds. Playback continues in the background until you close the player
 with **×**. Select the play icon in the stream monitor to return to the video.
 
 The player receives a temporary, file-specific localhost URL. Torrent Desktop
